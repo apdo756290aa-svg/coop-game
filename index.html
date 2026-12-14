@@ -345,9 +345,9 @@ function activePlayers() {
   return Object.keys(players).map(Number).sort((a, b) => a - b).map(s => players[s]);
 }
 function resetPlayers() {
+  ensurePlayer(G.me.slot || 1);
   const slots = Object.keys(players).map(Number);
-  if (!slots.length) ensurePlayer(G.me.slot || 1);
-  else slots.forEach(s => { const n = players[s].name; players[s] = makePlayer(s); players[s].name = n; });
+  slots.forEach(s => { const n = players[s].name; players[s] = makePlayer(s); players[s].name = n; });
   G.stage = { a: false, b: false, charge: 0, latched: false };
   G.ended = false;
 }
