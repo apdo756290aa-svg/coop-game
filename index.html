@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="theme-color" content="#070b16">
-<title>شريكان — لعبة تعاون أونلاين</title>
+<title>لعبة تعاون — نسخة تجريبية</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;800;900&display=swap" rel="stylesheet">
 <style>
@@ -67,8 +67,8 @@ canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
 
   <section id="screen-home" class="screen on">
     <div class="card">
-      <h1>شريكان <span>·</span></h1>
-      <p class="sub">لعبة تعاون أونلاين للاتنين.<br>مش هتعدّي المرحلة لوحدك.</p>
+      <h1>لعبة تعاون <span>·</span></h1>
+      <p class="sub">نسخة تجريبية · اتنين دلوقتي<br>مش هتعدّي المرحلة لوحدك.</p>
       <label for="nameIn">اسمك في اللعبة</label>
       <input id="nameIn" maxlength="14" placeholder="اكتب اسمك" autocomplete="off">
       <button class="btn" id="btnCreate">اعمل غرفة جديدة</button>
@@ -125,7 +125,7 @@ canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
 <script>
 /* ============================================================
-   شريكان — نسخة أولى
+   لعبة تعاون — نسخة أولى (اسم مؤقت، بيتغير بعدين)
    جداول اللعبة كلها باسم game_ ومنفصلة تمامًا عن أي جدول تاني.
    التزامن: Supabase Realtime Broadcast (مش postgres_changes)
    ============================================================ */
@@ -190,18 +190,22 @@ function openChannel() {
   G.ch = ch;
 
   ch.on('broadcast', { event: 'hello' }, ({ payload }) => {
-    if (!payload || payload.slot === G.me.slot) return;
-    G.partner = { name: payload.name, slot: payload.slot, online: true };
+    if (!payload || Number(payload.slot) === G.me.slot) return;
+    const hp = ensurePlayer(payload.slot);
+    if (hp) hp.name = payload.name || hp.name;
+    G.partner = { name: payload.name || 'صاحبك', slot: Number(payload.slot), online: true };
     onPartnerSeen();
     sendHello();
   });
   ch.on('broadcast', { event: 'state' }, ({ payload }) => {
-    const other = players[3 - G.me.slot];
-    if (!payload || !other) return;
+    if (!payload || !payload.slot || Number(payload.slot) === G.me.slot) return;
+    const other = ensurePlayer(payload.slot);
+    if (!other) return;
+    if (payload.n) other.name = payload.n;
     other.tx = payload.x; other.ty = payload.y; other.tvx = payload.vx || 0;
     other.face = payload.f || 1; other.moving = !!payload.m; other.onGround = !!payload.g;
     other.seenAt = performance.now();
-    if (!G.partner) { G.partner = { name: 'صاحبك', slot: 3 - G.me.slot, online: true }; onPartnerSeen(); }
+    if (!G.partner) { G.partner = { name: other.name || 'صاحبك', slot: other.slot, online: true }; onPartnerSeen(); }
   });
   ch.on('broadcast', { event: 'stage' }, ({ payload }) => {
     if (!payload) return;
@@ -215,22 +219,25 @@ function openChannel() {
   });
   ch.on('broadcast', { event: 'again' }, () => { if (!G.room.host) resetRound(true); });
   ch.on('broadcast', { event: 'bye' }, ({ payload }) => {
-    if (payload && payload.slot === G.me.slot) return;
-    G.partner = null;
-    toast('صاحبك خرج من الغرفة');
-    if (G.screen === 'game') { G.running = false; showEnd('خرج صاحبك', 'الغرفة اتقفلت. اعمل غرفة جديدة وابعتله الكود.'); }
+    if (!payload || Number(payload.slot) === G.me.slot) return;
+    delete players[Number(payload.slot)];
+    const left = Object.keys(players).length;
+    if (left < 2) {
+      G.partner = null;
+      toast('خرج اللاعب التاني');
+      if (G.screen === 'game') { G.running = false; showEnd('خرج صاحبك', 'الغرفة اتقفلت. اعمل غرفة جديدة وابعتله الكود.'); }
+    } else {
+      toast('لاعب خرج من الغرفة');
+    }
   });
 
   ch.on('presence', { event: 'sync' }, () => {
     const st = ch.presenceState();
     const others = Object.keys(st).map(k => st[k][0]).filter(m => m && Number(m.slot) !== G.me.slot);
-    if (others.length) {
-      const o = others[0];
-      G.partner = { name: o.name || 'صاحبك', slot: Number(o.slot), online: true };
-      onPartnerSeen();
-    } else if (G.partner) {
-      G.partner.online = false;
-    }
+    others.forEach(o => { const op = ensurePlayer(o.slot); if (op) op.name = o.name || op.name; });
+    G.partner = others.length ? { name: others[0].name || 'صاحبك', slot: Number(others[0].slot), online: true, count: others.length + 1 } : null;
+    if (others.length) onPartnerSeen();
+    if (G.screen === 'game') $('hudName').textContent = (G.me.name || 'لاعب') + ' · ' + (others.length + 1) + '/' + MAX_PLAYERS;
   });
 
   ch.subscribe(async (status) => {
@@ -263,6 +270,7 @@ function sendState(force) {
   G.lastSend = now;
   const p = players[G.me.slot];
   G.ch.send({ type: 'broadcast', event: 'state', payload: {
+    slot: G.me.slot, n: G.me.name,
     x: Math.round(p.x * 10) / 10, y: Math.round(p.y * 10) / 10,
     vx: Math.round(p.vx), f: p.face, m: p.moving ? 1 : 0, g: p.onGround ? 1 : 0
   } });
@@ -306,7 +314,7 @@ const PLATE_B = { x: 1075, y: 400, w: 110, h: 12 };
 const BRIDGE = { x: 1190, y: WORLD.ground, w: 340, h: 14 };
 const GATE = { x: 1700, y: 455, w: 46, h: 185 };
 const EXIT = { x: 1830, y: 598, w: 152, h: 42 };
-const SPAWN = { 1: { x: 110, y: WORLD.ground - PH }, 2: { x: 196, y: WORLD.ground - PH } };
+function spawnFor(slot) { return { x: 90 + (slot - 1) * 74, y: WORLD.ground - PH }; }
 const SOLIDS = [
   { x: 0, y: WORLD.ground, w: 1200, h: 180 },
   { x: 1520, y: WORLD.ground, w: 480, h: 180 },
@@ -315,20 +323,31 @@ const SOLIDS = [
   { x: 1000, y: 400, w: 230, h: 22 }
 ];
 const PHYS = { speed: 258, jump: 762, grav: 1900, maxFall: 1500 };
+const MAX_PLAYERS = 8;   // أقصى عدد لاعبين — بيتغير من هنا وبس
 const CHARGE_TIME = 1.15;
 
 const players = {};
 
 function makePlayer(slot) {
   return {
-    slot, x: SPAWN[slot].x, y: SPAWN[slot].y, vx: 0, vy: 0,
+    slot, x: spawnFor(slot).x, y: spawnFor(slot).y, vx: 0, vy: 0,
     face: slot === 1 ? 1 : -1, onGround: true, moving: false, anim: 0,
-    tx: SPAWN[slot].x, ty: SPAWN[slot].y, tvx: 0, seenAt: 0
+    tx: spawnFor(slot).x, ty: spawnFor(slot).y, tvx: 0, seenAt: 0, name: ''
   };
 }
+function ensurePlayer(slot) {
+  slot = Number(slot);
+  if (!slot || slot < 1 || slot > MAX_PLAYERS) return null;
+  if (!players[slot]) players[slot] = makePlayer(slot);
+  return players[slot];
+}
+function activePlayers() {
+  return Object.keys(players).map(Number).sort((a, b) => a - b).map(s => players[s]);
+}
 function resetPlayers() {
-  players[1] = makePlayer(1);
-  players[2] = makePlayer(2);
+  const slots = Object.keys(players).map(Number);
+  if (!slots.length) ensurePlayer(G.me.slot || 1);
+  else slots.forEach(s => { const n = players[s].name; players[s] = makePlayer(s); players[s].name = n; });
   G.stage = { a: false, b: false, charge: 0, latched: false };
   G.ended = false;
 }
@@ -373,7 +392,7 @@ function inExit(p) {
 
 function stepPhysics(dt) {
   const solids = solidsNow();
-  for (const slot of [1, 2]) {
+  for (const slot of Object.keys(players).map(Number)) {
     const p = players[slot];
     const local = slot === G.me.slot;
     if (local) {
@@ -390,23 +409,23 @@ function stepPhysics(dt) {
       if (p.moving) p.face = p.vx > 0 ? 1 : -1;
       p.y += (p.ty - p.y) * k;
       p.anim += Math.abs(p.vx) * dt * 0.09;
-      if (p.y > 980) { p.x = SPAWN[slot].x; p.y = SPAWN[slot].y; p.tx = p.x; p.ty = p.y; }
+      if (p.y > 980) { const sp = spawnFor(slot); p.x = sp.x; p.y = sp.y; p.tx = p.x; p.ty = p.y; }
       continue;
     }
     p.vy = Math.min(p.vy + PHYS.grav * dt, PHYS.maxFall);
     moveX(p, p.vx * dt, solids);
     moveY(p, p.vy * dt, solids);
     p.anim += (p.moving && p.onGround ? 1 : 0) * dt * 11;
-    if (p.y > 980) { p.x = SPAWN[slot].x; p.y = SPAWN[slot].y; p.vx = 0; p.vy = 0; sfx('fall'); toast('رجعت لنقطة البداية', 1400); }
+    if (p.y > 980) { const sp = spawnFor(slot); p.x = sp.x; p.y = sp.y; p.vx = 0; p.vy = 0; sfx('fall'); toast('رجعت لنقطة البداية', 1400); }
   }
   updateStage(dt);
 }
 
 function updateStage(dt) {
   if (G.ended) return;
-  const p1 = players[1], p2 = players[2];
-  const a = feetOnPlate(p1, PLATE_A) || feetOnPlate(p2, PLATE_A);
-  const b = feetOnPlate(p1, PLATE_B) || feetOnPlate(p2, PLATE_B);
+  const list = activePlayers();
+  const a = list.some(p => feetOnPlate(p, PLATE_A));
+  const b = list.some(p => feetOnPlate(p, PLATE_B));
   const changed = (a !== G.stage.a) || (b !== G.stage.b);
   G.stage.a = a; G.stage.b = b;
   if (!G.stage.latched) {
@@ -424,7 +443,7 @@ function updateStage(dt) {
   }
   if (G.room.host && (changed || G.stage.latched)) sendStage();
 
-  if (inExit(players[1]) && inExit(players[2])) {
+  if (list.length >= 2 && list.every(inExit)) {
     G.ended = true;
     G.running = false;
     const secs = Math.max(1, Math.round((performance.now() - G.startedAt) / 1000));
@@ -476,11 +495,11 @@ window.addEventListener('orientationchange', () => setTimeout(resize, 120));
 
 const cam = { x: 0, y: 0, z: 1 };
 function updateCamera() {
-  const p1 = players[1], p2 = players[2];
-  if (!p1 || !p2) return;
+  const list = activePlayers();
+  if (!list.length) return;
   const pad = 170;
-  const minX = Math.min(p1.x, p2.x) - pad, maxX = Math.max(p1.x + PW, p2.x + PW) + pad;
-  const minY = Math.min(p1.y, p2.y) - pad, maxY = Math.max(p1.y + PH, p2.y + PH) + pad + 60;
+  const minX = Math.min(...list.map(p => p.x)) - pad, maxX = Math.max(...list.map(p => p.x + PW)) + pad;
+  const minY = Math.min(...list.map(p => p.y)) - pad, maxY = Math.max(...list.map(p => p.y + PH)) + pad + 60;
   const w = Math.max(560, maxX - minX), h = Math.max(360, maxY - minY);
   let z = Math.min(VW / w, VH / h);
   z = Math.max(0.42, Math.min(1.15, z));
@@ -677,9 +696,12 @@ function render(t) {
   if (G.stage.latched) drawBridge(t);
   drawGate(G.stage.latched, t);
   drawExit(t);
-  const me = players[G.me.slot], other = players[3 - G.me.slot];
-  if (other) (other.slot === 1 ? drawNour : drawSanad)(other, t);
-  if (me) (me.slot === 1 ? drawNour : drawSanad)(me, t);
+  for (const p of activePlayers()) {
+    if (p.slot === G.me.slot) continue;
+    (p.slot % 2 === 1 ? drawNour : drawSanad)(p, t);
+  }
+  const me = players[G.me.slot];
+  if (me) (me.slot % 2 === 1 ? drawNour : drawSanad)(me, t);
 
   if (!G.stage.latched && G.stage.charge > 0) {
     const w = 150, x = 925, y = 300;
@@ -762,7 +784,7 @@ function beginCountdown(ms) {
   show('game');
   resize();
   $('controls').classList.add('on');
-  $('hudName').textContent = G.me.name || 'لاعب';
+  $('hudName').textContent = (G.me.name || 'لاعب') + ' · ' + Object.keys(players).length + '/' + MAX_PLAYERS;
   $('countdown').classList.add('on');
   G.countdownEnd = performance.now() + ms;
   loop._lastLeft = null;
@@ -864,9 +886,9 @@ $('btnAgain').addEventListener('click', () => {
   }
 });
 $('btnShare').addEventListener('click', async () => {
-  const txt = 'العب معايا «شريكان» — كود الغرفة: ' + G.room.code + '\n' + location.href;
+  const txt = 'العب معايا — كود الغرفة: ' + G.room.code + '\n' + location.href;
   try {
-    if (navigator.share) { await navigator.share({ title: 'شريكان', text: txt }); return; }
+    if (navigator.share) { await navigator.share({ title: 'لعبة تعاون', text: txt }); return; }
     await navigator.clipboard.writeText(txt);
     toast('الكود اتنسخ');
   } catch (e) { toast('الكود: ' + G.room.code, 4000); }
@@ -884,8 +906,7 @@ window.__game = {
     partner: G.partner ? G.partner.name : null, running: G.running,
     latched: G.stage.latched, charge: +G.stage.charge.toFixed(2),
     a: G.stage.a, b: G.stage.b,
-    p1: players[1] ? { x: Math.round(players[1].x), y: Math.round(players[1].y) } : null,
-    p2: players[2] ? { x: Math.round(players[2].x), y: Math.round(players[2].y) } : null
+    players: Object.keys(players).map(Number).sort((a, b) => a - b).map(s => ({ slot: s, x: Math.round(players[s].x), y: Math.round(players[s].y) }))
   }),
   setInput: (k, v) => { G.input[k] = !!v; },
   tp: (slot, x, y) => { const p = players[slot]; if (p) { p.x = x; p.y = y; p.tx = x; p.ty = y; } }
