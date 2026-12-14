@@ -2,40 +2,61 @@ name: Build Android APK
 
 on:
   workflow_dispatch:
-    push:
-        branches: [main]
-            paths:
-                  - 'index.html'
-                        - '.github/workflows/android.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'index.html'
+      - '.github/workflows/android.yml'
 
-                        permissions:
-                          contents: write
+permissions:
+  contents: write
 
-                          jobs:
-                            build:
-                                runs-on: ubuntu-latest
-                                    steps:
-                                          - uses: actions/checkout@v4
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
 
-                                                - uses: actions/setup-node@v4
-                                                        with:
-                                                                  node-version: '20'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
 
-                                                                        - uses: actions/setup-java@v4
-                                                                                with:
-                                                                                          distribution: 'temurin'
-                                                                                                    java-version: '17'
-                                                                                                    
-                                                                                                          - name: Prepare web assets
-                                                                                                                  run: |
-                                                                                                                            mkdir -p www
-                                                                                                                                      cp index.html www/index.html
-                                                                                                                                      
-                                                                                                                                            - name: Install Capacitor
-                                                                                                                                                    run: |
-                                                                                                                                                              npm init -y
-                                                                                                                                                                        npm i --no-audit --no-fund @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
-                                                                                                                                                                                  npx cap init "Coop Game" com.apdo.coopgame --web-dir=www
-                                                                                                                                                                                  
-                                                                                                                                                                                        - name: Add Android platform
-                                                                                                                                                                                                run: npx cap add andr
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Prepare web assets
+        run: |
+          mkdir -p www
+          cp index.html www/index.html
+
+      - name: Install Capacitor
+        run: |
+          npm init -y
+          npm i --no-audit --no-fund @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
+          npx cap init "Coop Game" com.apdo.coopgame --web-dir=www
+
+      - name: Add Android platform
+        run: npx cap add android
+
+      - name: Build debug APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: coop-game-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+      - name: Publish APK to a release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: apk-latest
+          name: Coop game APK
+          body: نسخة APK للعبة التعاون — بتتبني تلقائيًا من آخر نسخة من index.html
+          files: android/app/build/outputs/apk/debug/app-debug.apk
