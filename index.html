@@ -56,6 +56,18 @@ canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
 #countdown.on{display:flex}
 #toast{position:absolute;left:50%;top:64px;transform:translateX(-50%);background:rgba(10,18,38,.9);border:1px solid var(--line);padding:9px 16px;border-radius:12px;font-size:13px;display:none;max-width:88%;text-align:center}
 #toast.on{display:block}
+#btnChat{position:absolute;top:52px;right:12px;width:44px;height:44px;border-radius:50%;border:1px solid var(--line);background:rgba(10,18,38,.82);color:#dbe8ff;font-size:20px;backdrop-filter:blur(6px);pointer-events:auto;z-index:6}
+#chatPanel{position:absolute;top:104px;right:12px;width:min(300px,72vw);max-height:46vh;background:rgba(8,14,30,.94);border:1px solid var(--line);border-radius:16px;padding:10px;display:none;flex-direction:column;gap:8px;z-index:7}
+#chatPanel.on{display:flex}
+#chatLog{overflow:auto;font-size:13px;line-height:1.6;max-height:32vh;display:flex;flex-direction:column;gap:5px}
+#chatLog .m{padding:5px 9px;border-radius:10px;background:#131f3a;word-break:break-word}
+#chatLog .m.me{background:#123a3a;align-self:flex-start}
+#chatLog .m b{color:var(--teal);font-weight:800}
+#chatRow{display:flex;gap:6px}
+#chatIn{flex:1;padding:9px 10px;border-radius:10px;border:1px solid var(--line);background:#0a1226;color:var(--ink);font-family:inherit;font-size:13px;text-align:right}
+#chatSend{padding:9px 12px;border-radius:10px;border:none;background:var(--teal);color:#04121a;font-family:inherit;font-weight:800;font-size:13px}
+#chatBubble{position:absolute;left:50%;bottom:120px;transform:translateX(-50%);background:rgba(10,18,38,.92);border:1px solid var(--line);border-radius:12px;padding:7px 14px;font-size:13px;display:none;max-width:80%;text-align:center;z-index:5}
+#chatBubble.on{display:block}
 #rotate{position:absolute;inset:0;background:rgba(7,11,22,.94);display:none;align-items:center;justify-content:center;text-align:center;padding:30px;font-size:17px;line-height:2;z-index:9}
 #rotate.on{display:flex}
 .win{font-size:34px;font-weight:900;text-align:center;margin:0 0 6px;background:linear-gradient(90deg,var(--teal),var(--amber));-webkit-background-clip:text;background-clip:text;color:transparent}
@@ -109,6 +121,11 @@ canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
     <div id="controls">
       <div class="pad"><button id="btnLeft" data-k="left">◀</button><button id="btnRight" data-k="right">▶</button></div>
       <div class="pad"><button class="jump" id="btnJump" data-k="jump">نطة</button></div>
+    </div>
+    <button id="btnChat" aria-label="شات">💬</button>
+    <div id="chatPanel">
+      <div id="chatLog"></div>
+      <div id="chatRow"><input id="chatIn" maxlength="120" placeholder="اكتب رسالة…" autocomplete="off"><button id="chatSend">إرسال</button></div>
     </div>
     <div id="rotate">لف الموبايل بالعرض<br>عشان تلعب مرتاح</div>
   </section>
@@ -243,6 +260,11 @@ function openChannel() {
     if (G.room.host) return;
     loadLevel(payload && typeof payload.lvl === 'number' ? payload.lvl : 0);
     beginCountdown(3200);
+  });
+  ch.on('broadcast', { event: 'chat' }, ({ payload }) => {
+    if (!payload || !payload.t || Number(payload.slot) === G.me.slot) return;
+    addChat(payload.name || 'صاحبك', String(payload.t).slice(0, 120), false);
+    if (!$('chatPanel').classList.contains('on')) showBubble((payload.name || 'صاحبك') + ': ' + String(payload.t).slice(0, 80));
   });
   ch.on('broadcast', { event: 'done' }, () => {
     if (G.room.host) return;
@@ -954,6 +976,44 @@ function render(t) {
   $('indB').classList.toggle('on', !!G.stage.pressed[1]);
 }
 
+/* ---------- الشات (Broadcast بس، مفيش تخزين) ---------- */
+function addChat(name, text, mine) {
+  const log = $('chatLog');
+  const d = document.createElement('div');
+  d.className = 'm' + (mine ? ' me' : '');
+  const b = document.createElement('b');
+  b.textContent = mine ? 'أنا' : name;
+  d.appendChild(b);
+  d.appendChild(document.createTextNode(': ' + text));
+  log.appendChild(d);
+  while (log.children.length > 60) log.removeChild(log.firstChild);
+  log.scrollTop = log.scrollHeight;
+}
+function showBubble(txt) {
+  let el = $('chatBubble');
+  if (!el) { el = document.createElement('div'); el.id = 'chatBubble'; document.getElementById('screen-game').appendChild(el); }
+  el.textContent = txt; el.classList.add('on');
+  clearTimeout(showBubble._t); showBubble._t = setTimeout(() => el.classList.remove('on'), 4200);
+}
+function sendChat() {
+  const inp = $('chatIn');
+  const t = (inp.value || '').trim().slice(0, 120);
+  if (!t) return;
+  inp.value = '';
+  addChat(G.me.name || 'أنا', t, true);
+  if (G.ch) G.ch.send({ type: 'broadcast', event: 'chat', payload: { slot: G.me.slot, name: G.me.name, t } });
+}
+$('btnChat').addEventListener('click', () => {
+  const p = $('chatPanel');
+  p.classList.toggle('on');
+  if (p.classList.contains('on')) setTimeout(() => $('chatIn').focus(), 60);
+});
+$('chatSend').addEventListener('click', sendChat);
+$('chatIn').addEventListener('keydown', (e) => {
+  e.stopPropagation();
+  if (e.key === 'Enter') { e.preventDefault(); sendChat(); }
+});
+
 /* ---------- التحكم ---------- */
 function bindHold(el, key) {
   const on = (e) => { e.preventDefault(); G.input[key] = true; el.classList.add('down'); };
@@ -969,6 +1029,7 @@ bindHold($('btnRight'), 'right');
 bindHold($('btnJump'), 'jump');
 window.addEventListener('keydown', (e) => {
   if (e.repeat) return;
+  if (e.target && (e.target.id === 'chatIn' || e.target.tagName === 'INPUT')) return;
   if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') G.input.left = true;
   if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') G.input.right = true;
   if (e.key === ' ' || e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') { G.input.jump = true; e.preventDefault(); }
