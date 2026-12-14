@@ -124,42 +124,67 @@ canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
 </div>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
 <script>
-/* ============================================================
-   لعبة تعاون — نسخة أولى (اسم مؤقت، بيتغير بعدين)
-   جداول اللعبة كلها باسم game_ ومنفصلة تمامًا عن أي جدول تاني.
-   التزامن: Supabase Realtime Broadcast (مش postgres_changes)
-   ============================================================ */
+/* لعبة تعاون أونلاين — نسخة تجريبية (اسم مؤقت) */
 const SB_URL = 'https://qmvnobnkzdqgasollkzv.supabase.co';
 const SB_KEY = 'sb_publishable_AETlvXHTGMEtQPQCQOhEKQ_Bn7tJX0K';
 const sb = window.supabase.createClient(SB_URL, SB_KEY, {
   auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false }
 });
-
 const $ = (id) => document.getElementById(id);
 const screens = { home: $('screen-home'), lobby: $('screen-lobby'), game: $('screen-game'), end: $('screen-end') };
 function show(name) {
   Object.keys(screens).forEach(k => screens[k].classList.toggle('on', k === name));
   G.screen = name;
 }
-
+const MAX_PLAYERS = 8;
+const PW = 42, PH = 66;
+const PHYS = { speed: 268, jump: 780, grav: 1980, maxFall: 1500, carry: 100 };
+const CHARGE_TIME = 1.15;
+const GROUND = 640;
+function box(x, y, w, h) { return { x, y, w, h }; }
+const LEVELS = [
+  { name: 'بوابة النور',
+    hint: 'لوحة أ على الأرض ولوحة ب على الرف — لازم تقفوا على الاتنين في نفس الوقت',
+    solids: [box(0, GROUND, 1200, 180), box(1520, GROUND, 480, 180),
+             box(700, 560, 90, 22), box(850, 480, 90, 22), box(1000, 400, 230, 22)],
+    plates: [{ ...box(460, GROUND, 110, 12), label: 'أ', color: '#39e6d0' },
+             { ...box(1075, 400, 110, 12), label: 'ب', color: '#ffb23e' }],
+    bridge: box(1190, GROUND, 340, 14),
+    door: box(1700, 455, 46, 185), exit: box(1830, 598, 152, 42),
+    spawn: { x: 90, y: GROUND - PH } },
+  { name: 'الصندوق',
+    hint: 'الصندوق بيتشال بالاتنين بس — قفوا على جنبينه وامشوا مع بعض لحد اللوحة الكبيرة',
+    solids: [box(0, GROUND, 2000, 180)],
+    plates: [{ ...box(1130, GROUND, 170, 12), label: 'الوزن', color: '#ffb23e' }],
+    crate: { x: 380, y: GROUND - 64, w: 64, h: 64 },
+    door: box(1700, 455, 46, 185), exit: box(1830, 598, 152, 42),
+    spawn: { x: 90, y: GROUND - PH } },
+  { name: 'السلم البشري',
+    hint: 'المفتاح عالي ومش هتوصله لوحدك — واحد يقف والثاني يطلع على دماغه وينط',
+    solids: [box(0, GROUND, 2000, 180), box(600, 520, 100, 22), box(760, 400, 130, 22),
+             box(1000, 220, 300, 22)],
+    plates: [{ ...box(1150, 220, 110, 12), label: 'المفتاح', color: '#8f7bff' }],
+    door: box(1700, 455, 46, 185), exit: box(1830, 598, 152, 42),
+    spawn: { x: 90, y: GROUND - PH } },
+  { name: 'الجسر',
+    hint: 'زقّوا الصندوق للفجوة بالاتنين — أول ما يقع، الجسر يظهر والباب يتفتح',
+    solids: [box(0, GROUND, 1200, 180), box(1520, GROUND, 480, 180)],
+    crate: { x: 420, y: GROUND - 64, w: 64, h: 64 },
+    pit: { x: 1200, w: 320 },
+    bridge: box(1190, GROUND, 340, 14),
+    door: box(1700, 455, 46, 185), exit: box(1830, 598, 152, 42),
+    spawn: { x: 90, y: GROUND - PH } }
+];
 const G = {
-  screen: 'home',
-  me: { name: '', slot: 0, pid: null },
-  room: { code: null, host: false },
-  ch: null,
-  partner: null,        // { name, slot, online }
-  countdownEnd: 0,
-  running: false,
-  startedAt: 0,
-  ended: false,
-  stage: { a: false, b: false, charge: 0, latched: false },
-  input: { left: false, right: false, jump: false },
-  lastSend: 0,
-  hb: null,
-  err: ''
+  screen: 'home', me: { name: '', slot: 0, pid: null }, room: { code: null, host: false },
+  ch: null, partner: null, levelIndex: 0, level: LEVELS[0], crate: null,
+  stage: { pressed: [], charge: 0, latched: false },
+  countdownEnd: 0, running: false, startedAt: 0, ended: false,
+  input: { left: false, right: false, jump: false }, lastSend: 0, hb: null, parts: []
 };
+const players = {};
 
-/* ---------- نداءات الداتابيز (دوال محمية بس، مفيش وصول مباشر للجداول) ---------- */
+/* ---------- الداتابيز ---------- */
 async function rpc(fn, args) {
   const { data, error } = await sb.rpc(fn, args);
   if (error) throw new Error(error.message || String(error));
@@ -177,18 +202,15 @@ function leaveBeacon() {
     fetch(SB_URL + '/rest/v1/rpc/game_leave_room', {
       method: 'POST',
       headers: { apikey: SB_KEY, Authorization: 'Bearer ' + SB_KEY, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ p_player_id: G.me.pid }),
-      keepalive: true
+      body: JSON.stringify({ p_player_id: G.me.pid }), keepalive: true
     });
   } catch (e) {}
 }
 
-/* ---------- القناة والتزامن ---------- */
+/* ---------- القناة ---------- */
 function openChannel() {
-  const code = G.room.code;
-  const ch = sb.channel('game:' + code, { config: { broadcast: { self: false }, presence: { key: String(G.me.slot) } } });
+  const ch = sb.channel('game:' + G.room.code, { config: { broadcast: { self: false }, presence: { key: String(G.me.slot) } } });
   G.ch = ch;
-
   ch.on('broadcast', { event: 'hello' }, ({ payload }) => {
     if (!payload || Number(payload.slot) === G.me.slot) return;
     const hp = ensurePlayer(payload.slot);
@@ -199,47 +221,43 @@ function openChannel() {
   });
   ch.on('broadcast', { event: 'state' }, ({ payload }) => {
     if (!payload || !payload.slot || Number(payload.slot) === G.me.slot) return;
-    const other = ensurePlayer(payload.slot);
-    if (!other) return;
-    if (payload.n) other.name = payload.n;
-    other.tx = payload.x; other.ty = payload.y; other.tvx = payload.vx || 0;
-    other.face = payload.f || 1; other.moving = !!payload.m; other.onGround = !!payload.g;
-    other.seenAt = performance.now();
-    if (!G.partner) { G.partner = { name: other.name || 'صاحبك', slot: other.slot, online: true }; onPartnerSeen(); }
+    const o = ensurePlayer(payload.slot);
+    if (!o) return;
+    if (payload.n) o.name = payload.n;
+    o.tx = payload.x; o.ty = payload.y;
+    o.face = payload.f || 1; o.moving = !!payload.m; o.onGround = !!payload.g;
+    o.ride = payload.r || 0; o.seenAt = performance.now();
+    if (!G.partner) { G.partner = { name: o.name || 'صاحبك', slot: o.slot, online: true }; onPartnerSeen(); }
   });
   ch.on('broadcast', { event: 'stage' }, ({ payload }) => {
-    if (!payload) return;
-    if (payload.latched) G.stage.latched = true;
-    G.stage.a = !!payload.a; G.stage.b = !!payload.b;
-    if (typeof payload.charge === 'number' && !G.room.host) G.stage.charge = payload.charge;
-  });
-  ch.on('broadcast', { event: 'start' }, ({ payload }) => {
-    if (G.room.host) return;
-    beginCountdown(payload && payload.ms ? payload.ms : 3200);
+    if (!payload || G.room.host) return;
+    G.stage.latched = !!payload.latched;
+    G.stage.pressed = Array.isArray(payload.pressed) ? payload.pressed : [];
+    if (typeof payload.charge === 'number') G.stage.charge = payload.charge;
+    if (payload.crate && G.crate) { G.crate.x = payload.crate[0]; G.crate.y = payload.crate[1]; }
   });
   ch.on('broadcast', { event: 'again' }, () => { if (!G.room.host) resetRound(true); });
+  ch.on('broadcast', { event: 'start' }, ({ payload }) => {
+    if (G.room.host) return;
+    loadLevel(payload && typeof payload.lvl === 'number' ? payload.lvl : 0);
+    beginCountdown(3200);
+  });
   ch.on('broadcast', { event: 'bye' }, ({ payload }) => {
     if (!payload || Number(payload.slot) === G.me.slot) return;
     delete players[Number(payload.slot)];
-    const left = Object.keys(players).length;
-    if (left < 2) {
-      G.partner = null;
-      toast('خرج اللاعب التاني');
-      if (G.screen === 'game') { G.running = false; showEnd('خرج صاحبك', 'الغرفة اتقفلت. اعمل غرفة جديدة وابعتله الكود.'); }
-    } else {
-      toast('لاعب خرج من الغرفة');
-    }
+    if (Object.keys(players).length < 2) {
+      G.partner = null; toast('خرج اللاعب التاني');
+      if (G.screen === 'game') { G.running = false; showEnd('خرج صاحبك', 'اعمل غرفة جديدة وابعتله الكود.'); }
+    } else toast('لاعب خرج من الغرفة');
   });
-
   ch.on('presence', { event: 'sync' }, () => {
     const st = ch.presenceState();
     const others = Object.keys(st).map(k => st[k][0]).filter(m => m && Number(m.slot) !== G.me.slot);
     others.forEach(o => { const op = ensurePlayer(o.slot); if (op) op.name = o.name || op.name; });
-    G.partner = others.length ? { name: others[0].name || 'صاحبك', slot: Number(others[0].slot), online: true, count: others.length + 1 } : null;
+    G.partner = others.length ? { name: others[0].name || 'صاحبك', slot: Number(others[0].slot), online: true } : null;
     if (others.length) onPartnerSeen();
-    if (G.screen === 'game') $('hudName').textContent = (G.me.name || 'لاعب') + ' · ' + (others.length + 1) + '/' + MAX_PLAYERS;
+    if (G.screen === 'game') hud();
   });
-
   ch.subscribe(async (status) => {
     if (status === 'SUBSCRIBED') {
       await ch.track({ name: G.me.name, slot: G.me.slot, pid: G.me.pid });
@@ -255,34 +273,32 @@ function sendHello(re) {
   G.ch.send({ type: 'broadcast', event: 'hello', payload: { slot: G.me.slot, name: G.me.name, re: re ? 1 : 0 } });
 }
 function onPartnerSeen() {
-  if (G.screen === 'lobby') {
-    setLobbyStatus('صاحبك وصل: ' + G.partner.name + ' · جاري البدء…');
-    if (G.room.host) {
-      G.ch.send({ type: 'broadcast', event: 'start', payload: { ms: 3400 } });
-      beginCountdown(3400);
-    }
+  if (G.screen !== 'lobby' || !G.partner) return;
+  setLobbyStatus('صاحبك وصل: ' + G.partner.name + ' · جاري البدء…');
+  if (G.room.host) {
+    G.ch.send({ type: 'broadcast', event: 'start', payload: { ms: 3400, lvl: G.levelIndex } });
+    beginCountdown(3400);
   }
 }
-function sendState(force) {
+function sendState() {
   if (!G.ch || !G.running) return;
   const now = performance.now();
-  if (!force && now - G.lastSend < 55) return;
+  if (now - G.lastSend < 55) return;
   G.lastSend = now;
   const p = players[G.me.slot];
+  if (!p) return;
   G.ch.send({ type: 'broadcast', event: 'state', payload: {
     slot: G.me.slot, n: G.me.name,
     x: Math.round(p.x * 10) / 10, y: Math.round(p.y * 10) / 10,
-    vx: Math.round(p.vx), f: p.face, m: p.moving ? 1 : 0, g: p.onGround ? 1 : 0
-  } });
+    f: p.face, m: p.moving ? 1 : 0, g: p.onGround ? 1 : 0, r: p.ride || 0 } });
 }
 function sendStage() {
   if (!G.ch || !G.room.host) return;
   G.ch.send({ type: 'broadcast', event: 'stage', payload: {
-    a: G.stage.a, b: G.stage.b, charge: Math.round(G.stage.charge * 100) / 100, latched: G.stage.latched
-  } });
+    pressed: G.stage.pressed, charge: Math.round(G.stage.charge * 100) / 100,
+    latched: G.stage.latched,
+    crate: G.crate ? [Math.round(G.crate.x * 10) / 10, Math.round(G.crate.y * 10) / 10] : null } });
 }
-
-/* ---------- واجهة ---------- */
 function toast(msg, ms) {
   const t = $('toast'); t.textContent = msg; t.classList.add('on');
   clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('on'), ms || 2600);
@@ -293,47 +309,25 @@ function showCode(code) {
   $('codeBox').innerHTML = code.split('').map(c => '<b>' + c + '</b>').join('');
   $('hudCode').textContent = code;
 }
+function hud() {
+  const n = Math.max(1, Object.keys(players).length);
+  $('hudName').textContent = (G.me.name || 'لاعب') + ' · ' + n + '/' + MAX_PLAYERS + ' · م' + (G.levelIndex + 1);
+}
 function showEnd(title, sub) {
-  $('endTitle').textContent = title;
-  $('endSub').textContent = sub;
-  show('end');
+  $('endTitle').textContent = title; $('endSub').textContent = sub; show('end');
 }
-function readName() {
-  const v = ($('nameIn').value || '').trim().replace(/\s+/g, ' ').slice(0, 14);
-  return v;
+function readName() { return (($('nameIn').value || '').trim().replace(/\s+/g, ' ').slice(0, 14)); }
+
+/* ---------- المراحل والحالة ---------- */
+function spawnFor(slot) {
+  const L = G.level;
+  return { x: L.spawn.x + (slot - 1) * 74, y: L.spawn.y };
 }
-
-/* ============================================================
-   المرحلة: بوابة النور — لوحة أ على الأرض، لوحة ب على الرف،
-   البوابة والكوبري بيفتحوا لما الاتنين يقفوا على اللوحتين مع بعض.
-   ============================================================ */
-const WORLD = { w: 2000, h: 820, ground: 640 };
-const PW = 42, PH = 66;
-const PLATE_A = { x: 460, y: WORLD.ground, w: 110, h: 12 };
-const PLATE_B = { x: 1075, y: 400, w: 110, h: 12 };
-const BRIDGE = { x: 1190, y: WORLD.ground, w: 340, h: 14 };
-const GATE = { x: 1700, y: 455, w: 46, h: 185 };
-const EXIT = { x: 1830, y: 598, w: 152, h: 42 };
-function spawnFor(slot) { return { x: 90 + (slot - 1) * 74, y: WORLD.ground - PH }; }
-const SOLIDS = [
-  { x: 0, y: WORLD.ground, w: 1200, h: 180 },
-  { x: 1520, y: WORLD.ground, w: 480, h: 180 },
-  { x: 700, y: 560, w: 90, h: 22 },
-  { x: 850, y: 480, w: 90, h: 22 },
-  { x: 1000, y: 400, w: 230, h: 22 }
-];
-const PHYS = { speed: 258, jump: 762, grav: 1900, maxFall: 1500 };
-const MAX_PLAYERS = 8;   // أقصى عدد لاعبين — بيتغير من هنا وبس
-const CHARGE_TIME = 1.15;
-
-const players = {};
-
 function makePlayer(slot) {
-  return {
-    slot, x: spawnFor(slot).x, y: spawnFor(slot).y, vx: 0, vy: 0,
-    face: slot === 1 ? 1 : -1, onGround: true, moving: false, anim: 0,
-    tx: spawnFor(slot).x, ty: spawnFor(slot).y, tvx: 0, seenAt: 0, name: ''
-  };
+  const s = spawnFor(slot);
+  return { slot, name: '', x: s.x, y: s.y, tx: s.x, ty: s.y, dx: 0, vx: 0, vy: 0,
+    face: slot % 2 === 1 ? 1 : -1, onGround: true, moving: false, anim: 0, ride: 0,
+    prevFeet: s.y + PH, squash: 0, seenAt: 0 };
 }
 function ensurePlayer(slot) {
   slot = Number(slot);
@@ -344,22 +338,39 @@ function ensurePlayer(slot) {
 function activePlayers() {
   return Object.keys(players).map(Number).sort((a, b) => a - b).map(s => players[s]);
 }
-function resetPlayers() {
-  ensurePlayer(G.me.slot || 1);
-  const slots = Object.keys(players).map(Number);
-  slots.forEach(s => { const n = players[s].name; players[s] = makePlayer(s); players[s].name = n; });
-  G.stage = { a: false, b: false, charge: 0, latched: false };
+function loadLevel(i) {
+  G.levelIndex = Math.max(0, Math.min(LEVELS.length - 1, i));
+  G.level = LEVELS[G.levelIndex];
+  G.crate = G.level.crate ? { ...G.level.crate, vy: 0, fallen: false } : null;
+  G.stage = { pressed: G.level.plates ? G.level.plates.map(() => false) : [], charge: 0, latched: false };
   G.ended = false;
+  G.parts = [];
+  ensurePlayer(G.me.slot || 1);
+  Object.keys(players).map(Number).forEach(s => {
+    const n = players[s].name;
+    players[s] = makePlayer(s); players[s].name = n;
+  });
+  hud();
 }
+function resetPlayers() { loadLevel(G.levelIndex); }
 function solidsNow() {
-  const s = SOLIDS.slice();
-  if (G.stage.latched) s.push(BRIDGE); else s.push(GATE);
+  const L = G.level;
+  const s = L.solids.slice();
+  if (L.bridge && G.stage.latched) s.push(L.bridge);
+  if (!doorOpen()) s.push(L.door);
+  if (G.crate && !G.crate.fallen) s.push({ x: G.crate.x, y: G.crate.y, w: G.crate.w, h: G.crate.h });
   return s;
+}
+function doorOpen() {
+  const L = G.level;
+  if (L.pit) return G.stage.latched;
+  if (L.crate) return !!G.stage.pressed[0];
+  return G.stage.latched;
 }
 function moveX(p, dx, solids) {
   p.x += dx;
   if (p.x < 0) p.x = 0;
-  if (p.x + PW > WORLD.w) p.x = WORLD.w - PW;
+  if (p.x + PW > 2000) p.x = 2000 - PW;
   for (const s of solids) {
     if (p.y + PH <= s.y + 2 || p.y >= s.y + s.h) continue;
     if (p.x + PW > s.x && p.x < s.x + s.w) {
@@ -373,91 +384,116 @@ function moveY(p, dy, solids) {
   p.y += dy;
   p.onGround = false;
   for (const s of solids) {
-    if (p.x + PW <= s.x || p.x >= s.x + s.w) continue;
+    if (p.x + PW <= s.x + 2 || p.x >= s.x + s.w - 2) continue;
     if (dy >= 0) {
-      if (prevFeet <= s.y + 1 && p.y + PH >= s.y) { p.y = s.y - PH; p.vy = 0; p.onGround = true; }
-    } else if (prevTop >= s.y + s.h - 1 && p.y <= s.y + s.h) {
-      p.y = s.y + s.h; p.vy = 0;
-    }
+      if (prevFeet <= s.y + 2 && p.y + PH >= s.y) { p.y = s.y - PH; p.vy = 0; p.onGround = true; landPuff(p, prevFeet); }
+    } else if (prevTop >= s.y + s.h - 2 && p.y <= s.y + s.h) { p.y = s.y + s.h; p.vy = 0; }
   }
 }
-function feetOnPlate(p, plate) {
-  return p.onGround && p.x + PW > plate.x + 6 && p.x < plate.x + plate.w - 6 &&
-         Math.abs((p.y + PH) - plate.y) < 6;
-}
-function inExit(p) {
-  const cx = p.x + PW / 2;
-  return cx > EXIT.x && cx < EXIT.x + EXIT.w && p.onGround;
-}
-
-function stepPhysics(dt) {
-  ensurePlayer(G.me.slot);
-  const solids = solidsNow();
-  for (const slot of Object.keys(players).map(Number)) {
-    const p = players[slot];
-    const local = slot === G.me.slot;
-    if (local) {
-      const dir = (G.input.right ? 1 : 0) - (G.input.left ? 1 : 0);
-      p.vx = dir * PHYS.speed;
-      p.moving = dir !== 0;
-      if (dir) p.face = dir;
-      if (G.input.jump && p.onGround) { p.vy = -PHYS.jump; p.onGround = false; sfx('jump'); }
-    } else {
-      const k = 0.30;
-      p.x += (p.tx - p.x) * k;
-      p.vx = (p.tx - p.x) * 12;
-      p.moving = Math.abs(p.vx) > 12;
-      if (p.moving) p.face = p.vx > 0 ? 1 : -1;
-      p.y += (p.ty - p.y) * k;
-      p.anim += Math.abs(p.vx) * dt * 0.09;
-      if (p.y > 980) { const sp = spawnFor(slot); p.x = sp.x; p.y = sp.y; p.tx = p.x; p.ty = p.y; }
+function collidePlayers(p) {
+  const wasRiding = p.ride;
+  p.ride = 0;
+  for (const o of activePlayers()) {
+    if (o.slot === p.slot) continue;
+    if (p.x + PW <= o.x + 4 || p.x >= o.x + PW - 4) continue;
+    const oTop = o.y;
+    if (p.vy >= 0 && p.prevFeet <= oTop + 6 && p.y + PH >= oTop) {
+      p.y = oTop - PH; p.vy = 0; p.onGround = true; p.ride = o.slot;
+      if (wasRiding !== o.slot) landPuff(p, p.prevFeet);
       continue;
     }
-    p.vy = Math.min(p.vy + PHYS.grav * dt, PHYS.maxFall);
-    moveX(p, p.vx * dt, solids);
-    moveY(p, p.vy * dt, solids);
-    p.anim += (p.moving && p.onGround ? 1 : 0) * dt * 11;
-    if (p.y > 980) { const sp = spawnFor(slot); p.x = sp.x; p.y = sp.y; p.vx = 0; p.vy = 0; sfx('fall'); toast('رجعت لنقطة البداية', 1400); }
-  }
-  updateStage(dt);
-}
-
-function updateStage(dt) {
-  if (G.ended) return;
-  const list = activePlayers();
-  const a = list.some(p => feetOnPlate(p, PLATE_A));
-  const b = list.some(p => feetOnPlate(p, PLATE_B));
-  const changed = (a !== G.stage.a) || (b !== G.stage.b);
-  G.stage.a = a; G.stage.b = b;
-  if (!G.stage.latched) {
-    if (a && b) {
-      G.stage.charge = Math.min(CHARGE_TIME, G.stage.charge + dt);
-      if (G.stage.charge >= CHARGE_TIME) {
-        G.stage.latched = true;
-        sfx('open');
-        toast('البوابة اتفتحت! اعدّوا الكوبري واطلعوا', 3200);
-        if (G.room.host) sendStage();
-      }
-    } else {
-      G.stage.charge = Math.max(0, G.stage.charge - dt * 2.2);
+    if (p.y + PH > o.y + 10 && p.y < o.y + PH - 6) {
+      const left = (p.x + PW / 2) < (o.x + PW / 2);
+      p.x = left ? o.x - PW : o.x + PW;
+      p.vx = 0;
     }
   }
-  if (G.room.host && (changed || G.stage.latched)) sendStage();
+}
+function feetOn(p, pl) {
+  return p.onGround && p.x + PW > pl.x + 6 && p.x < pl.x + pl.w - 6 && Math.abs((p.y + PH) - pl.y) < 8;
+}
+function inExit(p) {
+  const e = G.level.exit, cx = p.x + PW / 2;
+  return cx > e.x && cx < e.x + e.w && p.onGround;
+}
 
-  if (list.length >= 2 && list.every(inExit)) {
-    G.ended = true;
-    G.running = false;
-    const secs = Math.max(1, Math.round((performance.now() - G.startedAt) / 1000));
-    showEnd('خلصتوا المرحلة!', 'الوقت: ' + secs + ' ثانية · التعاون شغال تمام');
-    sfx('win');
-    if (G.ch) G.ch.send({ type: 'broadcast', event: 'bye', payload: { slot: 0, done: true } });
+/* ---------- الصندوق ---------- */
+function updateCrate(dt) {
+  const L = G.level, c = G.crate;
+  if (!c || !G.room.host || c.fallen) return;
+  const list = activePlayers();
+  if (L.pit && c.x + c.w / 2 > L.pit.x + 30) {
+    c.vy = Math.min(c.vy + PHYS.grav * dt, PHYS.maxFall);
+    c.y += c.vy * dt;
+    if (c.y > 880) { c.fallen = true; G.stage.latched = true; sfx('open'); toast('الجسر ظهر! الباب اتفتح', 3000); sendStage(); }
+    return;
+  }
+  if (list.length < 2) return;
+  const grip = list.every(p =>
+    Math.abs((p.x + PW / 2) - (c.x + c.w / 2)) < c.w / 2 + 64 &&
+    Math.abs((p.y + PH) - (c.y + c.h)) < 26);
+  if (!grip) return;
+  const sum = list.reduce((a, p) => a + p.vx, 0);
+  const dir = Math.abs(sum) < 20 ? 0 : Math.sign(sum);
+  if (!dir) return;
+  const dx = dir * PHYS.carry * dt;
+  c.x = Math.max(0, Math.min(2000 - c.w, c.x + dx));
+  for (const p of list) {
+    if (p.x + PW > c.x && p.x < c.x + c.w && p.y + PH > c.y + 6 && p.y < c.y + c.h) {
+      p.x = (p.x + PW / 2) < (c.x + c.w / 2) ? c.x - PW : c.x + c.w;
+    }
+  }
+}
+function crateOnPlate(pl) {
+  const c = G.crate;
+  if (!c || c.fallen) return false;
+  return c.x + c.w > pl.x + 10 && c.x < pl.x + pl.w - 10 && Math.abs((c.y + c.h) - pl.y) < 8;
+}
+
+/* ---------- منطق المرحلة ---------- */
+function updateStage(dt) {
+  if (G.ended) return;
+  const L = G.level, list = activePlayers();
+  const crateLevel = !!L.crate;
+  const pressed = (L.plates || []).map((pl, i) => crateLevel
+    ? (i === 0 && crateOnPlate(pl))
+    : list.some(p => feetOn(p, pl)));
+  const changed = pressed.join() !== G.stage.pressed.join();
+  G.stage.pressed = pressed;
+  const all = pressed.length > 0 && pressed.every(Boolean);
+  if (!L.crate && !G.stage.latched) {
+    if (all) {
+      G.stage.charge = Math.min(CHARGE_TIME, G.stage.charge + dt);
+      if (G.stage.charge >= CHARGE_TIME) {
+        G.stage.latched = true; sfx('open');
+        toast(L.bridge ? 'البوابة اتفتحت والكوبري ظهر!' : 'الباب اتفتح!', 3000);
+      }
+    } else G.stage.charge = Math.max(0, G.stage.charge - dt * 2.2);
+  }
+  const nowMs = performance.now();
+  if (G.room.host && (changed || G.stage.latched || (G.crate && nowMs - (updateStage._t || 0) > 90))) {
+    updateStage._t = nowMs; sendStage();
+  }
+  if (list.length >= 2 && list.every(inExit) && !G.advancing) {
+    G.advancing = true;
+    setTimeout(() => { G.advancing = false; }, 1500);
+    if (G.room.host) {
+      if (G.levelIndex < LEVELS.length - 1) {
+        loadLevel(G.levelIndex + 1);
+        if (G.ch) G.ch.send({ type: 'broadcast', event: 'start', payload: { ms: 3200, lvl: G.levelIndex } });
+        beginCountdown(3200);
+      } else {
+        G.running = false;
+        showEnd('خلصتوا كل المراحل!', 'التعاون شغال تمام — ' + LEVELS.length + ' مراحل خلصوا');
+        if (G.ch) G.ch.send({ type: 'broadcast', event: 'bye', payload: { slot: 0, done: true } });
+      }
+    }
   }
 }
 
-/* ---------- صوت (كله مولّد في المتصفح، مفيش أي ملفات صوت) ---------- */
-let actx = null, muted = false;
+/* ---------- صوت وجزيئات ---------- */
+let actx = null;
 function sfx(kind) {
-  if (muted) return;
   try {
     if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)();
     const t = actx.currentTime;
@@ -465,25 +501,74 @@ function sfx(kind) {
       const o = actx.createOscillator(), g = actx.createGain();
       o.type = type || 'sine'; o.frequency.value = f;
       g.gain.setValueAtTime(0.0001, t + (when || 0));
-      g.gain.exponentialRampToValueAtTime(vol || 0.09, t + (when || 0) + 0.02);
+      g.gain.exponentialRampToValueAtTime(vol || 0.08, t + (when || 0) + 0.02);
       g.gain.exponentialRampToValueAtTime(0.0001, t + (when || 0) + dur);
       o.connect(g); g.connect(actx.destination);
       o.start(t + (when || 0)); o.stop(t + (when || 0) + dur + 0.02);
     };
-    if (kind === 'jump') tone(520, 0.12, 'triangle', 0.06);
-    else if (kind === 'step') tone(300, 0.06, 'sine', 0.03);
+    if (kind === 'jump') tone(520, 0.12, 'triangle', 0.05);
+    else if (kind === 'land') tone(220, 0.08, 'sine', 0.05);
     else if (kind === 'fall') { tone(320, 0.18, 'sawtooth', 0.05); tone(160, 0.26, 'sine', 0.05, 0.05); }
     else if (kind === 'open') { tone(392, 0.3, 'sine', 0.08); tone(523, 0.3, 'sine', 0.07, 0.1); tone(784, 0.5, 'sine', 0.07, 0.2); }
-    else if (kind === 'win') { tone(523, 0.25, 'triangle', 0.08); tone(659, 0.25, 'triangle', 0.08, 0.16); tone(784, 0.5, 'triangle', 0.08, 0.32); }
     else if (kind === 'tick') tone(660, 0.08, 'square', 0.03);
   } catch (e) {}
 }
+function landPuff(p, feetY) {
+  if (p.vy > 600) sfx('land');
+  for (let i = 0; i < 5; i++) {
+    G.parts.push({ x: p.x + PW / 2 + (Math.random() - 0.5) * 26, y: feetY || (p.y + PH),
+      vx: (Math.random() - 0.5) * 90, vy: -Math.random() * 70, life: 0.45, max: 0.45 });
+  }
+}
 
-/* ============================================================
-   الرسم
-   ============================================================ */
-const cv = $('cv');
-const ctx = cv.getContext('2d');
+/* ---------- خطوة الفيزيا ---------- */
+function stepPhysics(dt) {
+  ensurePlayer(G.me.slot);
+  const solids = solidsNow();
+  for (const slot of Object.keys(players).map(Number)) {
+    const p = players[slot];
+    p.prevFeet = p.y + PH;
+    if (slot === G.me.slot) {
+      const dir = (G.input.right ? 1 : 0) - (G.input.left ? 1 : 0);
+      p.vx = dir * PHYS.speed;
+      p.moving = dir !== 0;
+      if (dir) p.face = dir;
+      if (G.input.jump && p.onGround) { p.vy = -PHYS.jump; p.onGround = false; p.ride = 0; sfx('jump'); }
+      p.vy = Math.min(p.vy + PHYS.grav * dt, PHYS.maxFall);
+      moveX(p, p.vx * dt, solids);
+      moveY(p, p.vy * dt, solids);
+      collidePlayers(p);
+      if (p.ride) {
+        const b = players[p.ride];
+        if (b) { p.x += b.dx; p.y = b.y - PH; p.onGround = true; }
+        else p.ride = 0;
+      }
+      if (p.y > 900) {
+        const s = spawnFor(slot);
+        p.x = s.x; p.y = s.y; p.vx = 0; p.vy = 0; p.ride = 0;
+        sfx('fall'); toast('رجعت للبداية', 1200);
+      }
+      p.anim += (p.moving && p.onGround ? 1 : 0) * dt * 11;
+      p.squash = Math.max(0, p.squash - dt * 4);
+    } else {
+      const nx = p.x + (p.tx - p.x) * 0.35;
+      p.dx = nx - p.x;
+      p.x = nx;
+      p.y += (p.ty - p.y) * 0.35;
+      p.vx = p.dx / Math.max(dt, 0.001);
+      p.moving = Math.abs(p.dx) > 0.4;
+      if (p.moving) p.face = p.dx > 0 ? 1 : -1;
+      p.anim += Math.abs(p.dx) * 0.09;
+    }
+  }
+  updateCrate(dt);
+  updateStage(dt);
+  for (const q of G.parts) { q.x += q.vx * dt; q.y += q.vy * dt; q.vy += 320 * dt; q.life -= dt; }
+  G.parts = G.parts.filter(q => q.life > 0);
+}
+
+/* ---------- الرسم ---------- */
+const cv = $('cv'), ctx = cv.getContext('2d');
 let VW = 0, VH = 0, DPR = 1;
 function resize() {
   DPR = Math.min(2, window.devicePixelRatio || 1);
@@ -493,7 +578,6 @@ function resize() {
 }
 window.addEventListener('resize', resize);
 window.addEventListener('orientationchange', () => setTimeout(resize, 120));
-
 const cam = { x: 0, y: 0, z: 1 };
 function updateCamera() {
   const list = activePlayers();
@@ -502,19 +586,14 @@ function updateCamera() {
   const minX = Math.min(...list.map(p => p.x)) - pad, maxX = Math.max(...list.map(p => p.x + PW)) + pad;
   const minY = Math.min(...list.map(p => p.y)) - pad, maxY = Math.max(...list.map(p => p.y + PH)) + pad + 60;
   const w = Math.max(560, maxX - minX), h = Math.max(360, maxY - minY);
-  let z = Math.min(VW / w, VH / h);
-  z = Math.max(0.42, Math.min(1.15, z));
+  let z = Math.max(0.42, Math.min(1.15, Math.min(VW / w, VH / h)));
   const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
-  const tx = Math.max(0, Math.min(WORLD.w - VW / z, cx - VW / (2 * z)));
-  const ty = Math.max(-120, Math.min(WORLD.h - VH / z, cy - VH / (2 * z)));
-  cam.z += (z - cam.z) * 0.12;
-  cam.x += (tx - cam.x) * 0.16;
-  cam.y += (ty - cam.y) * 0.16;
+  const tx = Math.max(0, Math.min(2000 - VW / z, cx - VW / (2 * z)));
+  const ty = Math.max(-160, Math.min(820 - VH / z, cy - VH / (2 * z)));
+  cam.z += (z - cam.z) * 0.12; cam.x += (tx - cam.x) * 0.16; cam.y += (ty - cam.y) * 0.16;
 }
-
 let stars = [];
-for (let i = 0; i < 90; i++) stars.push({ x: Math.random() * WORLD.w, y: Math.random() * 520, r: Math.random() * 1.8 + 0.5, p: Math.random() * 6.28 });
-
+for (let i = 0; i < 90; i++) stars.push({ x: Math.random() * 2000, y: Math.random() * 520, r: Math.random() * 1.8 + 0.5, p: Math.random() * 6.28 });
 function rr(c, x, y, w, h, r) {
   r = Math.min(r, w / 2, h / 2);
   c.beginPath();
@@ -523,11 +602,10 @@ function rr(c, x, y, w, h, r) {
   c.lineTo(x + r, y + h); c.quadraticCurveTo(x, y + h, x, y + h - r);
   c.lineTo(x, y + r); c.quadraticCurveTo(x, y, x + r, y); c.closePath();
 }
-
 function drawBackground(t) {
-  const g = ctx.createLinearGradient(0, 0, 0, WORLD.h);
+  const g = ctx.createLinearGradient(0, 0, 0, 820);
   g.addColorStop(0, '#0a1330'); g.addColorStop(0.55, '#0b1020'); g.addColorStop(1, '#060a14');
-  ctx.fillStyle = g; ctx.fillRect(-400, -400, WORLD.w + 800, WORLD.h + 800);
+  ctx.fillStyle = g; ctx.fillRect(-400, -400, 2800, 1600);
   for (const s of stars) {
     ctx.globalAlpha = 0.35 + 0.45 * Math.abs(Math.sin(t * 0.001 + s.p));
     ctx.fillStyle = '#9fd8ff';
@@ -536,16 +614,15 @@ function drawBackground(t) {
   ctx.globalAlpha = 1;
   ctx.fillStyle = 'rgba(57,230,208,0.05)';
   ctx.beginPath(); ctx.moveTo(0, 560);
-  for (let x = 0; x <= WORLD.w; x += 100) ctx.lineTo(x, 470 + Math.sin(x * 0.004) * 60);
-  ctx.lineTo(WORLD.w, WORLD.h); ctx.lineTo(0, WORLD.h); ctx.closePath(); ctx.fill();
+  for (let x = 0; x <= 2000; x += 100) ctx.lineTo(x, 470 + Math.sin(x * 0.004) * 60);
+  ctx.lineTo(2000, 820); ctx.lineTo(0, 820); ctx.closePath(); ctx.fill();
   ctx.fillStyle = 'rgba(255,178,62,0.045)';
   ctx.beginPath(); ctx.moveTo(0, 640);
-  for (let x = 0; x <= WORLD.w; x += 90) ctx.lineTo(x, 560 + Math.cos(x * 0.006) * 40);
-  ctx.lineTo(WORLD.w, WORLD.h); ctx.lineTo(0, WORLD.h); ctx.closePath(); ctx.fill();
+  for (let x = 0; x <= 2000; x += 90) ctx.lineTo(x, 560 + Math.cos(x * 0.006) * 40);
+  ctx.lineTo(2000, 820); ctx.lineTo(0, 820); ctx.closePath(); ctx.fill();
 }
-
 function drawSolids() {
-  for (const s of SOLIDS) {
+  for (const s of G.level.solids) {
     const g = ctx.createLinearGradient(0, s.y, 0, s.y + Math.min(s.h, 120));
     g.addColorStop(0, '#22345c'); g.addColorStop(1, '#101a33');
     ctx.fillStyle = g; rr(ctx, s.x, s.y, s.w, s.h, 10); ctx.fill();
@@ -553,27 +630,45 @@ function drawSolids() {
     ctx.fillStyle = 'rgba(120,200,255,0.55)'; ctx.fillRect(s.x + 6, s.y - 2, s.w - 12, 3);
   }
 }
-
-function drawPlate(plate, pressed, color, label) {
-  const glow = pressed ? 1 : 0.25;
-  ctx.save();
-  ctx.shadowColor = color; ctx.shadowBlur = 26 * glow;
-  const g = ctx.createLinearGradient(0, plate.y - 10, 0, plate.y + 12);
-  g.addColorStop(0, pressed ? color : '#2a3a5e'); g.addColorStop(1, '#16233d');
-  ctx.fillStyle = g;
-  rr(ctx, plate.x, plate.y - (pressed ? 8 : 2), plate.w, plate.h + (pressed ? 8 : 2), 6); ctx.fill();
-  ctx.restore();
-  ctx.globalAlpha = 0.5 + 0.5 * glow;
-  ctx.strokeStyle = color; ctx.lineWidth = 2;
-  rr(ctx, plate.x, plate.y - (pressed ? 8 : 2), plate.w, plate.h + (pressed ? 8 : 2), 6); ctx.stroke();
-  ctx.globalAlpha = 1;
-  ctx.fillStyle = pressed ? '#fff' : color;
-  ctx.font = 'bold 16px Cairo, sans-serif'; ctx.textAlign = 'center';
-  ctx.fillText(label, plate.x + plate.w / 2, plate.y - 16);
+function drawPlates(t) {
+  const L = G.level;
+  (L.plates || []).forEach((pl, i) => {
+    const on = !!G.stage.pressed[i];
+    ctx.save();
+    ctx.shadowColor = pl.color; ctx.shadowBlur = on ? 28 : 10;
+    const g = ctx.createLinearGradient(0, pl.y - 10, 0, pl.y + 12);
+    g.addColorStop(0, on ? pl.color : '#2a3a5e'); g.addColorStop(1, '#16233d');
+    ctx.fillStyle = g;
+    rr(ctx, pl.x, pl.y - (on ? 8 : 2), pl.w, pl.h + (on ? 8 : 2), 6); ctx.fill();
+    ctx.restore();
+    ctx.globalAlpha = on ? 1 : 0.55;
+    ctx.strokeStyle = pl.color; ctx.lineWidth = 2;
+    rr(ctx, pl.x, pl.y - (on ? 8 : 2), pl.w, pl.h + (on ? 8 : 2), 6); ctx.stroke();
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = on ? '#fff' : pl.color;
+    ctx.font = 'bold 15px Cairo, sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText(pl.label, pl.x + pl.w / 2, pl.y - 18);
+  });
 }
-
+function drawCrate(t) {
+  const c = G.crate;
+  if (!c || c.fallen) return;
+  ctx.save();
+  ctx.shadowColor = '#ffb23e'; ctx.shadowBlur = 14;
+  const g = ctx.createLinearGradient(c.x, c.y, c.x, c.y + c.h);
+  g.addColorStop(0, '#c98a3a'); g.addColorStop(1, '#8a5a1e');
+  ctx.fillStyle = g; rr(ctx, c.x, c.y, c.w, c.h, 8); ctx.fill();
+  ctx.restore();
+  ctx.strokeStyle = 'rgba(255,220,160,0.85)'; ctx.lineWidth = 3;
+  rr(ctx, c.x + 3, c.y + 3, c.w - 6, c.h - 6, 6); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(c.x + 6, c.y + 6); ctx.lineTo(c.x + c.w - 6, c.y + c.h - 6);
+  ctx.moveTo(c.x + c.w - 6, c.y + 6); ctx.lineTo(c.x + 6, c.y + c.h - 6); ctx.stroke();
+  ctx.fillStyle = 'rgba(255,235,190,' + (0.5 + 0.4 * Math.sin(t * 0.005)) + ')';
+  ctx.beginPath(); ctx.arc(c.x + c.w / 2, c.y + c.h / 2, 5, 0, 6.283); ctx.fill();
+}
 function drawBridge(t) {
-  const b = BRIDGE;
+  const b = G.level.bridge;
+  if (!b || !G.stage.latched) return;
   ctx.save();
   ctx.shadowColor = '#39e6d0'; ctx.shadowBlur = 24;
   const g = ctx.createLinearGradient(0, b.y, 0, b.y + b.h);
@@ -582,34 +677,28 @@ function drawBridge(t) {
   ctx.restore();
   ctx.strokeStyle = 'rgba(200,255,250,0.8)'; ctx.lineWidth = 1.5;
   for (let x = b.x + 12; x < b.x + b.w; x += 26) {
-    const a = 0.25 + 0.35 * Math.abs(Math.sin(t * 0.004 + x * 0.05));
-    ctx.globalAlpha = a; ctx.beginPath(); ctx.moveTo(x, b.y + 1); ctx.lineTo(x, b.y + b.h - 1); ctx.stroke();
+    ctx.globalAlpha = 0.25 + 0.35 * Math.abs(Math.sin(t * 0.004 + x * 0.05));
+    ctx.beginPath(); ctx.moveTo(x, b.y + 1); ctx.lineTo(x, b.y + b.h - 1); ctx.stroke();
   }
   ctx.globalAlpha = 1;
 }
-
-function drawGate(open, t) {
-  const g0 = GATE;
+function drawDoor(t) {
+  const d = G.level.door, open = doorOpen();
   if (open) {
-    ctx.globalAlpha = 0.35;
-    ctx.strokeStyle = '#39e6d0'; ctx.lineWidth = 3;
-    rr(ctx, g0.x, g0.y, g0.w, g0.h, 8); ctx.stroke();
-    ctx.globalAlpha = 1;
-    return;
+    ctx.globalAlpha = 0.3; ctx.strokeStyle = '#39e6d0'; ctx.lineWidth = 3;
+    rr(ctx, d.x, d.y, d.w, d.h, 8); ctx.stroke(); ctx.globalAlpha = 1; return;
   }
   ctx.save();
   ctx.shadowColor = '#ff6b6b'; ctx.shadowBlur = 18;
-  const g = ctx.createLinearGradient(g0.x, 0, g0.x + g0.w, 0);
+  const g = ctx.createLinearGradient(d.x, 0, d.x + d.w, 0);
   g.addColorStop(0, '#3a2036'); g.addColorStop(0.5, '#5a2a3f'); g.addColorStop(1, '#2a1728');
-  ctx.fillStyle = g; rr(ctx, g0.x, g0.y, g0.w, g0.h, 8); ctx.fill();
+  ctx.fillStyle = g; rr(ctx, d.x, d.y, d.w, d.h, 8); ctx.fill();
   ctx.restore();
   ctx.strokeStyle = 'rgba(255,120,120,0.55)'; ctx.lineWidth = 2;
-  for (let y = g0.y + 14; y < g0.y + g0.h; y += 22) { ctx.beginPath(); ctx.moveTo(g0.x + 5, y); ctx.lineTo(g0.x + g0.w - 5, y); ctx.stroke(); }
+  for (let y = d.y + 14; y < d.y + d.h; y += 22) { ctx.beginPath(); ctx.moveTo(d.x + 5, y); ctx.lineTo(d.x + d.w - 5, y); ctx.stroke(); }
 }
-
 function drawExit(t) {
-  const e = EXIT;
-  const pulse = 0.55 + 0.45 * Math.sin(t * 0.004);
+  const e = G.level.exit, pulse = 0.55 + 0.45 * Math.sin(t * 0.004);
   ctx.save();
   ctx.shadowColor = '#ffb23e'; ctx.shadowBlur = 30 * pulse;
   const g = ctx.createLinearGradient(0, e.y, 0, e.y + e.h);
@@ -620,71 +709,69 @@ function drawExit(t) {
   ctx.fillStyle = 'rgba(255,220,160,0.9)'; ctx.font = 'bold 15px Cairo, sans-serif'; ctx.textAlign = 'center';
   ctx.fillText('الخروج', e.x + e.w / 2, e.y - 14);
 }
-
-function drawNour(p, t) {
+function drawChar(p, t) {
+  const isNour = p.slot % 2 === 1;
   const cx = p.x + PW / 2, base = p.y + PH;
-  const swing = Math.sin(p.anim) * (p.moving && p.onGround ? 7 : 0);
+  const walking = p.moving && p.onGround;
+  const swing = walking ? Math.sin(p.anim) * 8 : 0;
+  const bob = walking ? Math.abs(Math.sin(p.anim)) * 2.2 : Math.sin(t * 0.002 + p.slot) * 0.9;
+  const air = !p.onGround;
+  const sy = air ? 1.07 : 1, sx = air ? 0.95 : 1;
   ctx.save();
   ctx.fillStyle = 'rgba(0,0,0,0.35)';
-  ctx.beginPath(); ctx.ellipse(cx, base + 3, 20, 6, 0, 0, 6.283); ctx.fill();
-  ctx.translate(cx, base); ctx.scale(p.face, 1);
-  ctx.fillStyle = '#2b6f8c';
-  rr(ctx, -9 + swing * 0.6, -18, 9, 18, 4); ctx.fill();
-  rr(ctx, 1 - swing * 0.6, -18, 9, 18, 4); ctx.fill();
-  const bg = ctx.createLinearGradient(0, -52, 0, -12);
-  bg.addColorStop(0, '#7dfbe9'); bg.addColorStop(1, '#1f9fb0');
-  ctx.fillStyle = bg;
-  rr(ctx, -14, -50, 28, 34, 13); ctx.fill();
-  ctx.fillStyle = 'rgba(255,255,255,0.18)';
-  rr(ctx, -9, -46, 7, 18, 4); ctx.fill();
-  ctx.strokeStyle = '#7dfbe9'; ctx.lineWidth = 2.5;
-  ctx.beginPath(); ctx.moveTo(0, -50); ctx.lineTo(0, -58); ctx.stroke();
-  ctx.fillStyle = '#c8fff8';
-  ctx.beginPath(); ctx.arc(0, -61 + Math.sin(t * 0.005) * 1.5, 3.4, 0, 6.283); ctx.fill();
-  const hg = ctx.createRadialGradient(-4, -76, 2, 0, -72, 17);
-  hg.addColorStop(0, '#eaffff'); hg.addColorStop(1, '#31c6d4');
-  ctx.fillStyle = hg;
-  ctx.beginPath(); ctx.arc(0, -72, 15, 0, 6.283); ctx.fill();
-  ctx.fillStyle = '#08202b';
-  rr(ctx, -8, -77, 18, 8, 4); ctx.fill();
-  ctx.fillStyle = '#7dfff2';
-  rr(ctx, -3, -75, 8, 4, 2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(cx, base + 3, 19, 5, 0, 0, 6.283); ctx.fill();
+  ctx.translate(cx, base - bob);
+  ctx.scale(p.face * sx, sy);
+  if (isNour) {
+    ctx.fillStyle = '#2b6f8c';
+    rr(ctx, -9 + swing * 0.7, -20 + (air ? 5 : 0), 9, 20 - (air ? 5 : 0), 4); ctx.fill();
+    rr(ctx, 1 - swing * 0.7, -20 + (air ? 5 : 0), 9, 20 - (air ? 5 : 0), 4); ctx.fill();
+    const bg = ctx.createLinearGradient(0, -52, 0, -12);
+    bg.addColorStop(0, '#7dfbe9'); bg.addColorStop(1, '#1f9fb0');
+    ctx.fillStyle = bg; rr(ctx, -14, -50, 28, 34, 13); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.2)'; rr(ctx, -9, -46, 7, 17, 4); ctx.fill();
+    ctx.fillStyle = '#1f9fb0';
+    rr(ctx, -16, -44 + swing * 0.35, 6, 14, 3); ctx.fill();
+    rr(ctx, 10, -44 - swing * 0.35, 6, 14, 3); ctx.fill();
+    ctx.strokeStyle = '#7dfbe9'; ctx.lineWidth = 2.5;
+    ctx.beginPath(); ctx.moveTo(0, -50); ctx.lineTo(0, -58); ctx.stroke();
+    ctx.fillStyle = '#c8fff8';
+    ctx.beginPath(); ctx.arc(0, -61 + Math.sin(t * 0.005) * 1.5, 3.4, 0, 6.283); ctx.fill();
+    const hg = ctx.createRadialGradient(-4, -76, 2, 0, -72, 17);
+    hg.addColorStop(0, '#eaffff'); hg.addColorStop(1, '#31c6d4');
+    ctx.fillStyle = hg; ctx.beginPath(); ctx.arc(0, -72, 15, 0, 6.283); ctx.fill();
+    ctx.fillStyle = '#08202b'; rr(ctx, -8, -77, 18, 8, 4); ctx.fill();
+    ctx.fillStyle = '#7dfff2'; rr(ctx, -3, -75, 8, 4, 2); ctx.fill();
+  } else {
+    ctx.fillStyle = '#8a4a12';
+    rr(ctx, -10 + swing * 0.7, -20 + (air ? 5 : 0), 10, 20 - (air ? 5 : 0), 4); ctx.fill();
+    rr(ctx, 1 - swing * 0.7, -20 + (air ? 5 : 0), 10, 20 - (air ? 5 : 0), 4); ctx.fill();
+    const bg = ctx.createLinearGradient(0, -54, 0, -12);
+    bg.addColorStop(0, '#ffd27a'); bg.addColorStop(1, '#d9781a');
+    ctx.fillStyle = bg;
+    ctx.beginPath(); ctx.moveTo(-16, -14); ctx.lineTo(-12, -50); ctx.lineTo(12, -50); ctx.lineTo(16, -14); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#a85a10';
+    rr(ctx, -18, -46 + swing * 0.35, 7, 15, 3); ctx.fill();
+    rr(ctx, 11, -46 - swing * 0.35, 7, 15, 3); ctx.fill();
+    ctx.fillStyle = '#2a1405';
+    ctx.beginPath(); ctx.moveTo(0, -40); ctx.lineTo(7, -31); ctx.lineTo(0, -22); ctx.lineTo(-7, -31); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = 'rgba(255,240,200,' + (0.55 + 0.4 * Math.sin(t * 0.006)) + ')';
+    ctx.beginPath(); ctx.moveTo(0, -37); ctx.lineTo(4.5, -31); ctx.lineTo(0, -25); ctx.lineTo(-4.5, -31); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#a85a10';
+    ctx.beginPath(); ctx.moveTo(-14, -52); ctx.lineTo(0, -70); ctx.lineTo(14, -52); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#ffe0a8';
+    ctx.beginPath(); ctx.moveTo(-3, -70); ctx.lineTo(3, -70); ctx.lineTo(1, -84); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#2a1405'; rr(ctx, -11, -56, 22, 7, 3); ctx.fill();
+    ctx.fillStyle = '#fff3d0';
+    rr(ctx, -6, -54.5, 4, 4, 2); ctx.fill();
+    rr(ctx, 2, -54.5, 4, 4, 2); ctx.fill();
+  }
   ctx.restore();
+  if (p.ride) {
+    ctx.globalAlpha = 0.6; ctx.strokeStyle = '#8f7bff'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.ellipse(cx, base, 16, 4, 0, 0, 6.283); ctx.stroke(); ctx.globalAlpha = 1;
+  }
 }
-
-function drawSanad(p, t) {
-  const cx = p.x + PW / 2, base = p.y + PH;
-  const swing = Math.sin(p.anim) * (p.moving && p.onGround ? 7 : 0);
-  ctx.save();
-  ctx.fillStyle = 'rgba(0,0,0,0.35)';
-  ctx.beginPath(); ctx.ellipse(cx, base + 3, 20, 6, 0, 0, 6.283); ctx.fill();
-  ctx.translate(cx, base); ctx.scale(p.face, 1);
-  ctx.fillStyle = '#8a4a12';
-  rr(ctx, -10 + swing * 0.6, -18, 10, 18, 4); ctx.fill();
-  rr(ctx, 1 - swing * 0.6, -18, 10, 18, 4); ctx.fill();
-  const bg = ctx.createLinearGradient(0, -54, 0, -12);
-  bg.addColorStop(0, '#ffd27a'); bg.addColorStop(1, '#d9781a');
-  ctx.fillStyle = bg;
-  ctx.beginPath();
-  ctx.moveTo(-16, -14); ctx.lineTo(-12, -50); ctx.lineTo(12, -50); ctx.lineTo(16, -14);
-  ctx.closePath(); ctx.fill();
-  ctx.fillStyle = '#2a1405';
-  ctx.beginPath(); ctx.moveTo(0, -40); ctx.lineTo(7, -31); ctx.lineTo(0, -22); ctx.lineTo(-7, -31); ctx.closePath(); ctx.fill();
-  ctx.fillStyle = 'rgba(255,240,200,' + (0.55 + 0.4 * Math.sin(t * 0.006)) + ')';
-  ctx.beginPath(); ctx.moveTo(0, -37); ctx.lineTo(4.5, -31); ctx.lineTo(0, -25); ctx.lineTo(-4.5, -31); ctx.closePath(); ctx.fill();
-  ctx.fillStyle = '#a85a10';
-  ctx.beginPath();
-  ctx.moveTo(-14, -52); ctx.lineTo(0, -70); ctx.lineTo(14, -52); ctx.closePath(); ctx.fill();
-  ctx.fillStyle = '#ffe0a8';
-  ctx.beginPath(); ctx.moveTo(-3, -70); ctx.lineTo(3, -70); ctx.lineTo(1, -84); ctx.closePath(); ctx.fill();
-  ctx.fillStyle = '#2a1405';
-  rr(ctx, -11, -56, 22, 7, 3); ctx.fill();
-  ctx.fillStyle = '#fff3d0';
-  rr(ctx, -6, -54.5, 4, 4, 2); ctx.fill();
-  rr(ctx, 2, -54.5, 4, 4, 2); ctx.fill();
-  ctx.restore();
-}
-
 function render(t) {
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
   ctx.clearRect(0, 0, VW, VH);
@@ -692,32 +779,35 @@ function render(t) {
   ctx.setTransform(DPR * cam.z, 0, 0, DPR * cam.z, -cam.x * cam.z * DPR, -cam.y * cam.z * DPR);
   drawBackground(t);
   drawSolids();
-  drawPlate(PLATE_A, G.stage.a, '#39e6d0', 'أ');
-  drawPlate(PLATE_B, G.stage.b, '#ffb23e', 'ب');
-  if (G.stage.latched) drawBridge(t);
-  drawGate(G.stage.latched, t);
+  drawPlates(t);
+  drawCrate(t);
+  drawBridge(t);
+  drawDoor(t);
   drawExit(t);
-  for (const p of activePlayers()) {
-    if (p.slot === G.me.slot) continue;
-    (p.slot % 2 === 1 ? drawNour : drawSanad)(p, t);
+  for (const q of G.parts) {
+    ctx.globalAlpha = Math.max(0, q.life / q.max) * 0.7;
+    ctx.fillStyle = '#cfe6ff';
+    ctx.beginPath(); ctx.arc(q.x, q.y, 2.6, 0, 6.283); ctx.fill();
   }
+  ctx.globalAlpha = 1;
+  for (const p of activePlayers()) if (p.slot !== G.me.slot) drawChar(p, t);
   const me = players[G.me.slot];
-  if (me) (me.slot % 2 === 1 ? drawNour : drawSanad)(me, t);
-
-  if (!G.stage.latched && G.stage.charge > 0) {
-    const w = 150, x = 925, y = 300;
+  if (me) drawChar(me, t);
+  const L = G.level;
+  if (!L.crate && G.stage.charge > 0 && !G.stage.latched) {
+    const w = 160, x = 920, y = 300;
     ctx.fillStyle = 'rgba(10,18,38,0.85)'; rr(ctx, x, y, w, 14, 7); ctx.fill();
     ctx.fillStyle = '#39e6d0'; rr(ctx, x + 2, y + 2, (w - 4) * (G.stage.charge / CHARGE_TIME), 10, 5); ctx.fill();
     ctx.fillStyle = '#9fd8ff'; ctx.font = 'bold 13px Cairo, sans-serif'; ctx.textAlign = 'center';
-    ctx.fillText('كمّلوا الوقوف على اللوحتين', x + w / 2, y - 8);
+    ctx.fillText('كمّلوا الوقوف مع بعض', x + w / 2, y - 8);
   }
-  $('indA').classList.toggle('on', G.stage.a);
-  $('indB').classList.toggle('on', G.stage.b);
+  $('indA').classList.toggle('on', !!G.stage.pressed[0]);
+  $('indA').style.display = (L.plates && L.plates.length) ? 'flex' : 'none';
+  $('indB').style.display = (L.plates && L.plates.length > 1) ? 'flex' : 'none';
+  $('indB').classList.toggle('on', !!G.stage.pressed[1]);
 }
 
-/* ============================================================
-   التحكم
-   ============================================================ */
+/* ---------- التحكم ---------- */
 function bindHold(el, key) {
   const on = (e) => { e.preventDefault(); G.input[key] = true; el.classList.add('down'); };
   const off = (e) => { if (e) e.preventDefault(); G.input[key] = false; el.classList.remove('down'); };
@@ -730,7 +820,6 @@ function bindHold(el, key) {
 bindHold($('btnLeft'), 'left');
 bindHold($('btnRight'), 'right');
 bindHold($('btnJump'), 'jump');
-
 window.addEventListener('keydown', (e) => {
   if (e.repeat) return;
   if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') G.input.left = true;
@@ -743,32 +832,27 @@ window.addEventListener('keyup', (e) => {
   if (e.key === ' ' || e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') G.input.jump = false;
 });
 
-/* ============================================================
-   الحلقة الرئيسية
-   ============================================================ */
-let last = 0, acc = 0, tick = 0;
+/* ---------- الحلقة ---------- */
+let last = 0, acc = 0;
 function loop(ts) {
   if (!last) last = ts;
   let dt = (ts - last) / 1000; last = ts;
   if (dt > 0.25) dt = 0.25;
-  tick = ts;
   if (G.screen === 'game') {
     if (G.countdownEnd && ts >= G.countdownEnd) {
-      G.countdownEnd = 0;
-      G.running = true;
-      G.startedAt = performance.now();
+      G.countdownEnd = 0; G.running = true; G.startedAt = performance.now();
       $('countdown').classList.remove('on');
     }
     if (G.countdownEnd) {
       const left = Math.ceil((G.countdownEnd - ts) / 1000);
       $('countdown').textContent = left > 0 ? left : 'يلا!';
       $('countdown').classList.add('on');
-      if (left !== loop._lastLeft) { loop._lastLeft = left; if (left > 0) sfx('tick'); }
+      if (left !== loop._l) { loop._l = left; if (left > 0) sfx('tick'); }
     }
     acc += dt;
     let guard = 0;
     while (acc >= 1 / 60 && guard++ < 6) {
-      if (G.running) { stepPhysics(1 / 60); sendState(false); }
+      if (G.running) { stepPhysics(1 / 60); sendState(); }
       acc -= 1 / 60;
     }
     render(ts);
@@ -777,27 +861,24 @@ function loop(ts) {
 }
 requestAnimationFrame(loop);
 
-/* ============================================================
-   مسار الغرفة
-   ============================================================ */
+/* ---------- مسار الغرفة ---------- */
 function beginCountdown(ms) {
-  resetPlayers();
-  show('game');
-  resize();
+  ensurePlayer(G.me.slot || 1);
+  show('game'); resize(); hud();
   $('controls').classList.add('on');
-  $('hudName').textContent = (G.me.name || 'لاعب') + ' · ' + Object.keys(players).length + '/' + MAX_PLAYERS;
   $('countdown').classList.add('on');
   G.countdownEnd = performance.now() + ms;
-  loop._lastLeft = null;
+  loop._l = null;
+  const L = G.level;
+  setTimeout(() => toast('المرحلة ' + (G.levelIndex + 1) + ': ' + L.name + ' — ' + L.hint, 4200), 400);
 }
 function resetRound(restart) {
-  resetPlayers();
+  loadLevel(G.levelIndex);
   G.countdownEnd = performance.now() + 3200;
   $('countdown').classList.add('on');
   if (restart) show('game');
-  loop._lastLeft = null;
+  loop._l = null;
 }
-
 async function doCreate() {
   const name = readName();
   $('homeErr').textContent = '';
@@ -807,8 +888,8 @@ async function doCreate() {
     const r = await api.create(name);
     G.me = { name, slot: r.slot, pid: r.player_id };
     G.room = { code: r.code, host: true };
-    showCode(r.code);
-    show('lobby');
+    loadLevel(0);
+    showCode(r.code); show('lobby');
     setLobbyStatus('متصل · مستنيين صاحبك يدخل…');
     openChannel();
     G.hb = setInterval(() => api.beat(G.me.pid).catch(() => {}), 20000);
@@ -818,7 +899,6 @@ async function doCreate() {
     btn.disabled = false; btn.textContent = 'اعمل غرفة جديدة';
   }
 }
-
 async function doJoin() {
   const name = readName();
   const code = ($('codeIn').value || '').trim().toUpperCase();
@@ -830,8 +910,8 @@ async function doJoin() {
     const r = await api.join(code, name);
     G.me = { name, slot: r.slot, pid: r.player_id };
     G.room = { code: r.code, host: false };
-    showCode(r.code);
-    show('lobby');
+    loadLevel(0);
+    showCode(r.code); show('lobby');
     setLobbyStatus('دخلت الغرفة · مستنيين صاحب الغرفة يبدأ');
     openChannel();
     G.hb = setInterval(() => api.beat(G.me.pid).catch(() => {}), 20000);
@@ -840,14 +920,13 @@ async function doJoin() {
     const m = String(e.message || '');
     let msg = 'مش قادر أدخل: ' + m;
     if (m.includes('room_not_found')) msg = 'مفيش غرفة بالكود ده';
-    else if (m.includes('room_full')) msg = 'الغرفة مليانة (لاعبين بس)';
+    else if (m.includes('room_full')) msg = 'الغرفة مليانة';
     else if (m.includes('room_expired')) msg = 'الغرفة دي خلص وقتها، اعمل غرفة جديدة';
     $('homeErr').textContent = msg;
   } finally {
     btn.disabled = false; btn.textContent = 'دخول الغرفة';
   }
 }
-
 function leaveRoom() {
   if (G.ch) {
     try { G.ch.send({ type: 'broadcast', event: 'bye', payload: { slot: G.me.slot } }); } catch (e) {}
@@ -856,15 +935,10 @@ function leaveRoom() {
   }
   if (G.hb) { clearInterval(G.hb); G.hb = null; }
   if (G.me.pid) { api.leave(G.me.pid).catch(() => {}); G.me.pid = null; }
-  G.room = { code: null, host: false };
-  G.partner = null;
-  G.running = false;
-  G.countdownEnd = 0;
-  $('controls').classList.remove('on');
-  $('countdown').classList.remove('on');
+  G.room = { code: null, host: false }; G.partner = null; G.running = false; G.countdownEnd = 0;
+  $('controls').classList.remove('on'); $('countdown').classList.remove('on');
   show('home');
 }
-
 $('btnCreate').addEventListener('click', doCreate);
 $('btnShowJoin').addEventListener('click', () => {
   const b = $('joinBox');
@@ -878,42 +952,37 @@ $('codeIn').addEventListener('input', (e) => {
 $('btnCancel').addEventListener('click', leaveRoom);
 $('btnLeave').addEventListener('click', leaveRoom);
 $('btnAgain').addEventListener('click', () => {
-  if (G.room.host) {
-    G.ch && G.ch.send({ type: 'broadcast', event: 'again', payload: {} });
-    resetRound(true);
-  } else {
-    resetRound(true);
-    if (G.ch) G.ch.send({ type: 'broadcast', event: 'hello', payload: { slot: G.me.slot, name: G.me.name } });
-  }
+  if (G.room.host) { if (G.ch) G.ch.send({ type: 'broadcast', event: 'again', payload: {} }); }
+  resetRound(true);
+  if (G.ch) G.ch.send({ type: 'broadcast', event: 'hello', payload: { slot: G.me.slot, name: G.me.name, re: 1 } });
 });
 $('btnShare').addEventListener('click', async () => {
   const txt = 'العب معايا — كود الغرفة: ' + G.room.code + '\n' + location.href;
   try {
     if (navigator.share) { await navigator.share({ title: 'لعبة تعاون', text: txt }); return; }
-    await navigator.clipboard.writeText(txt);
-    toast('الكود اتنسخ');
+    await navigator.clipboard.writeText(txt); toast('الكود اتنسخ');
   } catch (e) { toast('الكود: ' + G.room.code, 4000); }
 });
 window.addEventListener('beforeunload', leaveBeacon);
 window.addEventListener('pagehide', leaveBeacon);
-document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && G.ch && G.ch.state !== 'joined') { try { G.ch.subscribe(); } catch (e) {} }
-});
-
-/* ---------- أدوات فحص (للاختبار بس، مش مؤثرة على اللعب) ---------- */
 window.__game = {
   state: () => ({
     screen: G.screen, code: G.room.code, slot: G.me.slot, host: G.room.host,
+    level: G.levelIndex, levelName: G.level.name,
     partner: G.partner ? G.partner.name : null, running: G.running,
-    latched: G.stage.latched, charge: +G.stage.charge.toFixed(2),
-    a: G.stage.a, b: G.stage.b,
+    latched: G.stage.latched, doorOpen: doorOpen(), pressed: G.stage.pressed,
+    charge: +G.stage.charge.toFixed(2),
+    crate: G.crate ? { x: Math.round(G.crate.x), y: Math.round(G.crate.y), fallen: !!G.crate.fallen } : null,
     keys: Object.keys(players).join(','),
-    players: Object.keys(players).map(Number).sort((a, b) => a - b).map(s => ({ slot: s, x: Math.round(players[s].x), y: Math.round(players[s].y) }))
+    players: Object.keys(players).map(Number).sort((a, b) => a - b).map(s => ({
+      slot: s, x: Math.round(players[s].x), y: Math.round(players[s].y),
+      ride: players[s].ride || 0, onG: players[s].onGround
+    }))
   }),
   setInput: (k, v) => { G.input[k] = !!v; },
-  tp: (slot, x, y) => { const p = players[slot]; if (p) { p.x = x; p.y = y; p.tx = x; p.ty = y; } }
+  tp: (slot, x, y) => { const p = players[slot]; if (p) { p.x = x; p.y = y; p.tx = x; p.ty = y; } },
+  goLevel: (i) => { loadLevel(i); }
 };
-
 resize();
 show('home');
 </script>
