@@ -358,7 +358,6 @@ function solidsNow() {
   const s = L.solids.slice();
   if (L.bridge && G.stage.latched) s.push(L.bridge);
   if (!doorOpen()) s.push(L.door);
-  if (G.crate && !G.crate.fallen) s.push({ x: G.crate.x, y: G.crate.y, w: G.crate.w, h: G.crate.h });
   return s;
 }
 function doorOpen() {
@@ -436,13 +435,8 @@ function updateCrate(dt) {
   const sum = list.reduce((a, p) => a + p.vx, 0);
   const dir = Math.abs(sum) < 20 ? 0 : Math.sign(sum);
   if (!dir) return;
-  const dx = dir * PHYS.carry * dt;
+  const dx = dir * PHYS.speed * dt;
   c.x = Math.max(0, Math.min(2000 - c.w, c.x + dx));
-  for (const p of list) {
-    if (p.x + PW > c.x && p.x < c.x + c.w && p.y + PH > c.y + 6 && p.y < c.y + c.h) {
-      p.x = (p.x + PW / 2) < (c.x + c.w / 2) ? c.x - PW : c.x + c.w;
-    }
-  }
 }
 function crateOnPlate(pl) {
   const c = G.crate;
