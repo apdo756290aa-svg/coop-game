@@ -195,7 +195,7 @@ function openChannel() {
     if (hp) hp.name = payload.name || hp.name;
     G.partner = { name: payload.name || 'صاحبك', slot: Number(payload.slot), online: true };
     onPartnerSeen();
-    sendHello();
+    if (!payload.re) sendHello(true);
   });
   ch.on('broadcast', { event: 'state' }, ({ payload }) => {
     if (!payload || !payload.slot || Number(payload.slot) === G.me.slot) return;
@@ -250,9 +250,9 @@ function openChannel() {
     }
   });
 }
-function sendHello() {
+function sendHello(re) {
   if (!G.ch) return;
-  G.ch.send({ type: 'broadcast', event: 'hello', payload: { slot: G.me.slot, name: G.me.name } });
+  G.ch.send({ type: 'broadcast', event: 'hello', payload: { slot: G.me.slot, name: G.me.name, re: re ? 1 : 0 } });
 }
 function onPartnerSeen() {
   if (G.screen === 'lobby') {
@@ -391,6 +391,7 @@ function inExit(p) {
 }
 
 function stepPhysics(dt) {
+  ensurePlayer(G.me.slot);
   const solids = solidsNow();
   for (const slot of Object.keys(players).map(Number)) {
     const p = players[slot];
@@ -906,6 +907,7 @@ window.__game = {
     partner: G.partner ? G.partner.name : null, running: G.running,
     latched: G.stage.latched, charge: +G.stage.charge.toFixed(2),
     a: G.stage.a, b: G.stage.b,
+    keys: Object.keys(players).join(','),
     players: Object.keys(players).map(Number).sort((a, b) => a - b).map(s => ({ slot: s, x: Math.round(players[s].x), y: Math.round(players[s].y) }))
   }),
   setInput: (k, v) => { G.input[k] = !!v; },
