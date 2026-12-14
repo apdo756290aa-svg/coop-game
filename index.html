@@ -263,6 +263,134 @@ function levelList() {
   }
   return LEVEL_CACHE.list;
 }
+
+/* ---------- مولّد المراحل اللانهائي + تحقق إن المرحلة قابلة للحل ---------- */
+const GEN = { cache: {}, tried: 0, rejected: 0, reasons: {} };
+function genStats() { return { tried: GEN.tried, rejected: GEN.rejected, reasons: GEN.reasons, served: Object.keys(GEN.cache).length }; }
+function rngFrom(seed) {
+  let s = seed >>> 0;
+  return () => { s = (s + 0x6D2B79F5) >>> 0; let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+function validateLevel(L, n) {
+  const bad = (why) => ({ ok: false, why });
+  if (!L || !L.exit || !L.door) return bad('no_exit');
+  if (L.exit.w < n * (PW + 4)) return bad('exit_too_narrow');
+  if (!(L.door.x < L.exit.x)) return bad('door_after_exit');
+  const plates = L.plates || [], keys = L.keys || [];
+  const xs = plates.map(p => p.x).concat(keys.map(k => k.x));
+  for (let i = 0; i < xs.length; i++) for (let j = i + 1; j < xs.length; j++)
+    if (Math.abs(xs[i] - xs[j]) < 96) return bad('overlap');
+  for (const pl of plates) if (pl.x < 20 || pl.x + pl.w > 1960) return bad('out_of_bounds');
+  if (L.mech === 'charge' || L.mech === 'split' || L.mech === 'keys') {
+    const cnt = L.mech === 'keys' ? keys.length : plates.length;
+    if (cnt !== n) return bad('count_mismatch');
+  }
+  if (L.mech === 'relay') {
+    const h = plates.filter(p => p.hold).length, lt = plates.find(p => p.latch);
+    if (!h || !lt) return bad('relay_shape');
+    if (h + 1 > n) return bad('relay_needs_more_bodies');
+    if (!L.gate || !(L.gate.x < lt.x)) return bad('latch_before_gate');
+    if (!(lt.x + lt.w < L.door.x - 20)) return bad('latch_after_door');
+  }
+  if (L.mech === 'crate') {
+    const need = L.need || 2;
+    if (need > n) return bad('crate_needs_more_bodies');
+    if (!L.crate || !plates[0] || !(L.crate.x + L.crate.w < plates[0].x - 40)) return bad('crate_path_blocked');
+  }
+  if (L.mech === 'split') {
+    const a = plates.filter(p => p.team === 'a').length, b = plates.filter(p => p.team === 'b').length;
+    if (a !== Math.ceil(n / 2) || b !== n - a || b < 1) return bad('split_shape');
+    const lo = L.door.x + L.door.w + 40, hi = L.exit.x - 40;
+    if (plates.filter(p => p.team === 'b').some(p => p.x < lo || p.x + p.w > hi)) return bad('split_room_bounds');
+    if (plates.filter(p => p.team === 'a').some(p => p.x + p.w > L.door.x - 30)) return bad('split_room_a_bounds');
+  }
+  for (const k of keys) if (k.x < 20 || k.x + k.w > L.door.x - 40) return bad('key_out_of_bounds');
+  return { ok: true };
+}
+function genLevel(n, idx) {
+  for (let attempt = 0; attempt < 14; attempt++) {
+    GEN.tried++;
+    const r = rngFrom(1000003 + idx * 7919 + n * 104729 + attempt * 6151);
+    const mech = ['charge', 'crate', 'split', 'relay', 'keys'][(idx + attempt) % 5];
+    let L = null;
+    if (mech === 'charge') {
+      const plates = [], step = 70 + Math.round(r() * 90);
+      let x = 140 + Math.round(r() * 140);
+      for (let i = 0; i < n; i++) { plates.push({ ...box(x, GROUND, 88, 12), label: 'ل' + (i + 1), color: PALETTE[i % PALETTE.length] }); x += step; }
+      L = { mech: 'charge', name: 'مولّد · لوحات ' + n,
+        hint: n + ' لوحات — الكل يقف في نفس اللحظة',
+        solids: [box(0, GROUND, 2000, 180)], plates, door: doorFor(n), exit: exitFor(n), spawn: { x: 50, y: GROUND - PH } };
+    } else if (mech === 'crate') {
+      const need = Math.max(2, Math.ceil(n / 3)), cw = 64 + Math.max(0, n - 2) * 8;
+      const cx = 200 + Math.round(r() * 460), plx = cx + cw + 60 + Math.round(r() * 520);
+      L = { mech: 'crate', need, name: 'مولّد · صندوق ' + n,
+        hint: need + ' لاعبين على الأقل يزقوا الصندوق لحد اللوحة',
+        solids: [box(0, GROUND, 2000, 180)],
+        plates: [{ ...box(plx, GROUND, Math.max(170, n * 30), 12), label: 'الوزن', color: '#ffb23e' }],
+        crate: { x: cx, y: GROUND - cw, w: cw, h: cw }, door: doorFor(n), exit: exitFor(n), spawn: { x: 50, y: GROUND - PH } };
+    } else if (mech === 'split') {
+      const a = Math.ceil(n / 2), b = n - a, WALL = 780 + Math.round(r() * 60), plates = [];
+      for (let i = 0; i < a; i++) plates.push({ ...box(240 + i * 100, GROUND, 88, 12), label: 'أ' + (i + 1), color: TEAM_COLOR.a, team: 'a', latch: true });
+      const bs = WALL + 100 + Math.round(r() * 90);
+      for (let i = 0; i < b; i++) plates.push({ ...box(bs + i * 100, GROUND, 88, 12), label: 'ب' + (i + 1), color: TEAM_COLOR.b, team: 'b', latch: true });
+      L = { mech: 'split', name: 'مولّد · غرفتين ' + n,
+        hint: 'الفرقة أ (' + a + ') شمال والفرقة ب (' + b + ') يمين — لازم الاتنين في نفس الوقت',
+        solids: [box(0, GROUND, 2000, 180), box(WALL, 0, 60, 455)], plates,
+        door: box(WALL, 455, 60, 185), exit: exitFor(n),
+        spawns: (slot) => {
+          const t = teamOf(slot, n), i = t === 'a' ? slot - 1 : slot - 1 - a;
+          return { x: (t === 'a' ? 50 : WALL + 80) + i * 40, y: GROUND - PH };
+        } };
+    } else if (mech === 'relay') {
+      const h = 1 + Math.floor(r() * n), plates = [];
+      for (let i = 0; i < h; i++) plates.push({ ...box(180 + i * 120, GROUND, 96, 12), label: 'استمر ' + (i + 1), color: '#8f7bff', hold: true });
+      const gateX = 200 + h * 120 + 120 + Math.round(r() * 200);
+      plates.push({ ...box(gateX + 260 + Math.round(r() * 200), GROUND, 140, 12), label: 'ثبّت', color: '#39e6d0', latch: true });
+      L = { mech: 'relay', name: 'مولّد · ريلاي ' + n,
+        hint: h + ' لاعبين يفضلوا على "استمر" والباقي يعدّي ويقفل "ثبّت"',
+        solids: [box(0, GROUND, 2000, 180)], plates, gate: box(gateX, GROUND - 210, 46, 210),
+        door: doorFor(n), exit: exitFor(n), spawn: { x: 50, y: GROUND - PH } };
+    } else {
+      const keys = [], step = 70 + Math.round(r() * 110);
+      let x = 180 + Math.round(r() * 100);
+      for (let i = 0; i < n; i++) { keys.push({ x, y: GROUND - 46, w: 30, h: 34, slot: i + 1, color: PALETTE[i % PALETTE.length] }); x += step; }
+      L = { mech: 'keys', name: 'مولّد · مفاتيح ' + n,
+        hint: 'كل واحد مفتاحه — ' + n + ' مفاتيح موزعة', solids: [box(0, GROUND, 2000, 180)],
+        plates: [], keys, door: doorFor(n), exit: exitFor(n), spawn: { x: 50, y: GROUND - PH } };
+    }
+    const v = validateLevel(L, n);
+    if (v.ok) { L.validated = true; L.genAttempt = attempt + 1; return L; }
+    GEN.rejected++; GEN.reasons[v.why] = (GEN.reasons[v.why] || 0) + 1;
+  }
+  return null;
+}
+function genSelfTest() {
+  const cases = [];
+  const mk = (n) => ({ mech: 'charge', name: 't', solids: [], plates: Array.from({ length: n }, (_, i) => box(200 + i * 120, GROUND, 88, 12)), door: doorFor(n), exit: exitFor(n), spawn: { x: 50, y: GROUND - PH } });
+  const t = (label, L, n, wantOk) => { const v = validateLevel(L, n); cases.push({ label, pass: v.ok === wantOk, got: v.ok, why: v.why || '' }); };
+  t('valid_charge_4', mk(4), 4, true);
+  const few = mk(4); few.plates.pop(); t('plates_fewer_than_team', few, 4, false);
+  const rl = { mech: 'relay', solids: [], plates: [{ ...box(200, GROUND, 96, 12), hold: true }, { ...box(320, GROUND, 96, 12), hold: true }, { ...box(1300, GROUND, 140, 12), latch: true }], gate: box(900, GROUND - 210, 46, 210), door: doorFor(2), exit: exitFor(2), spawn: { x: 50, y: GROUND - PH } };
+  t('relay_needs_3_bodies_team_has_2', rl, 2, false);
+  const rl2 = { mech: 'relay', solids: [], plates: [{ ...box(200, GROUND, 96, 12), hold: true }, { ...box(600, GROUND, 140, 12), latch: true }], gate: box(900, GROUND - 210, 46, 210), door: doorFor(4), exit: exitFor(4), spawn: { x: 50, y: GROUND - PH } };
+  t('latch_before_gate', rl2, 4, false);
+  const cr = { mech: 'crate', need: 2, solids: [], plates: [box(400, GROUND, 170, 12)], crate: { x: 900, y: GROUND - 64, w: 64, h: 64 }, door: doorFor(4), exit: exitFor(4), spawn: { x: 50, y: GROUND - PH } };
+  t('crate_behind_plate', cr, 4, false);
+  const ex = mk(8); ex.exit = box(1900, GROUND - 42, 100, 42); ex.door = box(1800, 455, 46, 185);
+  t('exit_too_narrow_for_8', ex, 8, false);
+  const ov = mk(4); ov.plates[1] = { ...ov.plates[1], x: ov.plates[0].x + 40 }; t('plates_overlapping', ov, 4, false);
+  const kk = { mech: 'keys', solids: [], plates: [], keys: [{ x: 200, y: GROUND - 46, w: 30, h: 34, slot: 1 }], door: doorFor(4), exit: exitFor(4), spawn: { x: 50, y: GROUND - PH } };
+  t('keys_fewer_than_team', kk, 4, false);
+  return { total: cases.length, passed: cases.filter(c => c.pass).length, cases };
+}
+function levelAt(i) {
+  const list = levelList();
+  if (i < list.length) return list[i];
+  const key = PARTY.size + ':' + i;
+  if (!GEN.cache[key]) GEN.cache[key] = genLevel(PARTY.size, i);
+  return GEN.cache[key];
+}
 const G = {
   screen: 'home', me: { name: '', slot: 0, pid: null }, room: { code: null, host: false },
   ch: null, partner: null, levelIndex: 0, level: null, crate: null,
@@ -451,9 +579,10 @@ function activePlayers() {
   return Object.keys(players).map(Number).sort((a, b) => a - b).map(s => players[s]);
 }
 function loadLevel(i) {
-  const list = levelList();
-  G.levelIndex = Math.max(0, Math.min(list.length - 1, i));
-  G.level = list[G.levelIndex];
+  const L = levelAt(Math.max(0, i));
+  if (!L) return false;
+  G.levelIndex = Math.max(0, i);
+  G.level = L;
   G.crate = G.level.crate ? { ...G.level.crate, vy: 0, fallen: false } : null;
   G.stage = { pressed: (G.level.plates || []).map(() => false), charge: 0, latched: false, keys: [], gateOpen: false };
   G.ended = false;
@@ -464,6 +593,7 @@ function loadLevel(i) {
     players[s] = makePlayer(s); players[s].name = n;
   });
   hud();
+  return true;
 }
 function resetPlayers() { loadLevel(G.levelIndex); }
 function solidsNow() {
@@ -632,14 +762,16 @@ function updateStage(dt) {
     G.advancing = true;
     setTimeout(() => { G.advancing = false; }, 1500);
     if (G.room.host) {
-      if (G.levelIndex < levelList().length - 1) {
-        loadLevel(G.levelIndex + 1);
+      const cleared = G.levelIndex + 1;
+      const ok = loadLevel(G.levelIndex + 1);
+      if (!ok) {
+        G.running = false;
+        showEnd('خلصتوا ' + cleared + ' مراحل!', 'المولّد مش لاقي مرحلة صالحة — ابعتلنا الكود');
+        if (G.ch) G.ch.send({ type: 'broadcast', event: 'done', payload: { lvl: cleared } });
+      } else {
         if (G.ch) G.ch.send({ type: 'broadcast', event: 'start', payload: { ms: 3200, lvl: G.levelIndex, n: PARTY.size } });
         beginCountdown(3200);
-      } else {
-        G.running = false;
-        showEnd('خلصتوا كل المراحل!', 'التعاون شغال تمام — ' + levelList().length + ' مراحل خلصوا');
-        if (G.ch) G.ch.send({ type: 'broadcast', event: 'done', payload: { lvl: G.levelIndex } });
+        if (cleared % 5 === 0) toast('خلصتوا ' + cleared + ' مراحل — كمّلوا!', 3400);
       }
     }
   }
@@ -1362,6 +1494,8 @@ window.__game = {
     partner: G.partner ? G.partner.name : null, running: G.running,
     latched: G.stage.latched, doorOpen: doorOpen(), gateOpen: gateOpen(), pressed: G.stage.pressed,
     mech: G.level ? G.level.mech : null, n: PARTY.size, levelCount: levelList().length,
+    generated: G.levelIndex >= levelList().length, validated: !!(G.level && G.level.validated),
+    genAttempt: (G.level && G.level.genAttempt) || 0, genStats: genStats(),
     keysGot: (G.stage.keys || []).slice(), need: (G.level && G.level.need) || 0,
     exit: G.level ? G.level.exit : null, door: G.level ? G.level.door : null,
     plates: G.level && G.level.plates ? G.level.plates.map(pl => ({ x: pl.x, y: pl.y, w: pl.w, team: pl.team || null, hold: !!pl.hold, latch: !!pl.latch })) : [],
@@ -1381,6 +1515,7 @@ window.__game = {
     pl: activePlayers().map(p => ({ s: p.slot, x: Math.round(p.x), dir: p.dir || 0, vx: Math.round(p.vx) })) }),
   tp: (slot, x, y) => { const p = players[slot]; if (p) { p.x = x; p.y = y; p.tx = x; p.ty = y; p.vx = 0; p.vy = 0; } },
   party: (n) => { PARTY.size = n; LEVEL_CACHE = { n: 0, list: null }; },
+  selftest: () => genSelfTest(),
   goLevel: (i) => { loadLevel(i); }
 };
 resize();
