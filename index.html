@@ -100,7 +100,7 @@ canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
         <button class="btn amber" id="btnJoin">دخول الغرفة</button>
       </div>
       <div class="err" id="homeErr"></div>
-      <p class="hint">لاعبين اتنين بس · من غير حسابات · مفيش أي بيانات شخصية</p>
+      <p class="hint">من ٢ لـ ٨ لاعبين · من غير حسابات · مفيش أي بيانات شخصية</p>
       <p class="small" style="margin-top:10px;letter-spacing:.3px">من إنتاج <b style="color:#39e6d0">MA Code</b> · © 2026</p>
     </div>
   </section>
@@ -120,6 +120,7 @@ canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
     <canvas id="cv"></canvas>
     <div id="hud">
       <div class="chip"><span id="hudName">—</span><span>·</span><b id="hudCode">----</b></div>
+      <div class="chip" id="hudProg" style="display:none">—</div>
       <div class="plates">
         <div class="plate-ind a" id="indA"><span class="ring"></span><span>أ</span></div>
         <div class="plate-ind b" id="indB"><span class="ring"></span><span>ب</span></div>
@@ -170,57 +171,102 @@ const PHYS = { speed: 268, jump: 780, grav: 1980, maxFall: 1500, carry: 100 };
 const CHARGE_TIME = 1.15;
 const GROUND = 640;
 function box(x, y, w, h) { return { x, y, w, h }; }
-const LEVELS = [
-  { name: 'بوابة النور',
-    hint: 'لوحة أ على الأرض ولوحة ب على الرف — لازم تقفوا على الاتنين في نفس الوقت',
-    solids: [box(0, GROUND, 1200, 180), box(1520, GROUND, 480, 180),
-             box(700, 560, 90, 22), box(850, 480, 90, 22), box(1000, 400, 230, 22)],
-    plates: [{ ...box(460, GROUND, 110, 12), label: 'أ', color: '#39e6d0' },
-             { ...box(1075, 400, 110, 12), label: 'ب', color: '#ffb23e' }],
-    bridge: box(1190, GROUND, 340, 14),
-    door: box(1700, 455, 46, 185), exit: box(1830, 598, 152, 42),
-    spawn: { x: 90, y: GROUND - PH } },
-  { name: 'الصندوق',
-    hint: 'الصندوق بيتشال بالاتنين بس — قفوا على جنبينه وامشوا مع بعض لحد اللوحة الكبيرة',
-    solids: [box(0, GROUND, 2000, 180)],
-    plates: [{ ...box(1130, GROUND, 170, 12), label: 'الوزن', color: '#ffb23e' }],
-    crate: { x: 380, y: GROUND - 64, w: 64, h: 64 },
-    door: box(1700, 455, 46, 185), exit: box(1830, 598, 152, 42),
-    spawn: { x: 90, y: GROUND - PH } },
-  { name: 'السلم البشري',
-    hint: 'المفتاح عالي ومش هتوصله لوحدك — واحد يقف والثاني يطلع على دماغه وينط',
-    solids: [box(0, GROUND, 2000, 180), box(600, 520, 100, 22), box(760, 400, 130, 22),
-             box(1000, 220, 300, 22)],
-    plates: [{ ...box(1150, 220, 110, 12), label: 'المفتاح', color: '#8f7bff' }],
-    door: box(1700, 455, 46, 185), exit: box(1830, 598, 152, 42),
-    spawn: { x: 90, y: GROUND - PH } },
-  { name: 'الجسر',
-    hint: 'زقّوا الصندوق للفجوة بالاتنين — أول ما يقع، الجسر يظهر والباب يتفتح',
-    solids: [box(0, GROUND, 1200, 180), box(1520, GROUND, 480, 180)],
-    crate: { x: 420, y: GROUND - 64, w: 64, h: 64 },
-    pit: { x: 1200, w: 320 },
-    bridge: box(1190, GROUND, 340, 14),
-    door: box(1700, 455, 46, 185), exit: box(1830, 598, 152, 42),
-    spawn: { x: 90, y: GROUND - PH } }
-];
 const PARTY = { size: 2 };
 const PALETTE = ['#39e6d0', '#ffb23e', '#8f7bff', '#ff6b9d', '#5ad1ff', '#b6f36b', '#ff9f5a', '#c4b5ff'];
-function bigLevel(n) {
-  const plates = [];
-  const span = 1180, start = 330;
-  for (let i = 0; i < n; i++) {
-    plates.push({ ...box(start + Math.round(i * (span / Math.max(1, n - 1))) - 50, GROUND, 100, 12),
-      label: 'ل' + (i + 1), color: PALETTE[i % PALETTE.length], latch: true });
-  }
-  return { name: 'غرفة الفريق ' + n, hint: 'كل واحد يقف على لوحة لوحده — أول ما تتقفل كل اللوحات الباب يفتح',
-    solids: [box(0, GROUND, 2000, 180)], plates, door: box(1700, 455, 46, 185),
-    exit: box(1830, 598, 152, 42), spawn: { x: 90, y: GROUND - PH } };
+const TEAM_COLOR = { a: '#39e6d0', b: '#ffb23e' };
+function teamOf(slot, n) { return slot <= Math.ceil(n / 2) ? 'a' : 'b'; }
+function exitFor(n) {
+  const w = Math.max(152, n * (PW + 8));
+  return box(1982 - w, GROUND - 42, w, 42);
 }
-function levelList() { return PARTY.size >= 4 ? [bigLevel(PARTY.size)] : LEVELS; }
+function doorFor(n) { const e = exitFor(n); return box(e.x - 130, 455, 46, 185); }
+
+/* 1) لوحات متزامنة: كل لاعب على لوحة، والكل لازم يقف في نفس اللحظة */
+function chargeLevel(n) {
+  const plates = [];
+  const span = 860, start = 230, step = n > 1 ? span / (n - 1) : 0;
+  for (let i = 0; i < n; i++) plates.push({ ...box(Math.round(start + i * step) - 50, GROUND, 100, 12),
+    label: 'ل' + (i + 1), color: PALETTE[i % PALETTE.length] });
+  return { mech: 'charge', name: 'لوحات متزامنة ' + n,
+    hint: 'كل واحد يقف على لوحته في نفس اللحظة — ' + n + ' لوحات = ' + n + ' لاعبين',
+    solids: [box(0, GROUND, 1140, 180), box(1560, GROUND, 440, 180),
+             box(560, 500, 120, 20), box(880, 420, 140, 20)],
+    plates, bridge: box(1130, GROUND, 440, 14),
+    door: doorFor(n), exit: exitFor(n), spawn: { x: 60, y: GROUND - PH } };
+}
+
+/* 2) الصندوق: عدد اللي بيزقوا يكبر مع الفريق */
+function crateLevel(n) {
+  const need = Math.max(2, Math.ceil(n / 3));
+  const cw = 64 + Math.max(0, n - 2) * 8;
+  const pw = Math.max(170, n * 30);
+  return { mech: 'crate', need, name: 'الصندوق ' + n,
+    hint: 'لازم ' + need + ' لاعبين على الأقل يزقوا الصندوق مع بعض لحد اللوحة الكبيرة',
+    solids: [box(0, GROUND, 2000, 180)],
+    plates: [{ ...box(1240, GROUND, pw, 12), label: 'الوزن', color: '#ffb23e' }],
+    crate: { x: 340, y: GROUND - cw, w: cw, h: cw },
+    door: doorFor(n), exit: exitFor(n), spawn: { x: 60, y: GROUND - PH } };
+}
+
+/* 3) غرفتين وفرقتين: كل فرقة في أوضة، والباب في الحيطة بيفتح لما الاتنين يخلصوا في نفس الوقت */
+function splitLevel(n) {
+  const a = Math.ceil(n / 2), b = n - a;
+  const WALL = 800;
+  const plates = [];
+  for (let i = 0; i < a; i++) plates.push({ ...box(300 + i * 110, GROUND, 90, 12),
+    label: 'أ' + (i + 1), color: TEAM_COLOR.a, team: 'a', latch: true });
+  for (let i = 0; i < b; i++) plates.push({ ...box(1000 + i * 105, GROUND, 90, 12),
+    label: 'ب' + (i + 1), color: TEAM_COLOR.b, team: 'b', latch: true });
+  return { mech: 'split', name: 'غرفتين ' + n,
+    hint: 'الفرقة أ (' + a + ') شمال والفرقة ب (' + b + ') يمين — لازم كل فرقة تقفل لوحاتها في نفس الوقت',
+    solids: [box(0, GROUND, 2000, 180), box(WALL, 0, 60, 455)],
+    plates, door: box(WALL, 455, 60, 185), exit: exitFor(n),
+    spawns: (slot) => {
+      const t = teamOf(slot, n);
+      const idx = t === 'a' ? slot - 1 : slot - 1 - a;
+      return { x: (t === 'a' ? 60 : 858) + idx * 40, y: GROUND - PH };
+    } };
+}
+
+/* 4) الريلاي: ناس تفضل واقفة على لوحات "استمر" والباقي يعدّي ويقفل لوحة "ثبّت" */
+function relayLevel(n) {
+  const h = Math.max(1, Math.ceil(n / 3));
+  const plates = [];
+  for (let i = 0; i < h; i++) plates.push({ ...box(200 + i * 130, GROUND, 100, 12),
+    label: 'استمر ' + (i + 1), color: '#8f7bff', hold: true });
+  plates.push({ ...box(1250, GROUND, 140, 12), label: 'ثبّت', color: '#39e6d0', latch: true });
+  return { mech: 'relay', name: 'الريلاي ' + n,
+    hint: h + ' لاعبين يفضلوا على لوحات "استمر" عشان البوابة تفضل مفتوحة، والباقي يعدّي ويقفل لوحة "ثبّت"',
+    solids: [box(0, GROUND, 2000, 180)],
+    plates, gate: box(900, GROUND - 210, 46, 210),
+    door: doorFor(n), exit: exitFor(n), spawn: { x: 60, y: GROUND - PH } };
+}
+
+/* 5) مفاتيح موزعة: كل لاعب عنده مفتاحه هو بس، ولازم الكل يجيبه */
+function keysLevel(n) {
+  const keys = [];
+  const span = 1180, start = 220, step = n > 1 ? span / (n - 1) : 0;
+  for (let i = 0; i < n; i++) keys.push({ x: Math.round(start + i * step), y: GROUND - 46, w: 30, h: 34,
+    slot: i + 1, color: PALETTE[i % PALETTE.length] });
+  return { mech: 'keys', name: 'مفاتيح موزعة ' + n,
+    hint: 'كل واحد يقدر ياخد مفتاحه هو بس — ' + n + ' مفاتيح موزعة على المرحلة',
+    solids: [box(0, GROUND, 2000, 180)],
+    plates: [], keys,
+    door: doorFor(n), exit: exitFor(n), spawn: { x: 60, y: GROUND - PH } };
+}
+
+let LEVEL_CACHE = { n: 0, list: null };
+function levelList() {
+  const n = PARTY.size;
+  if (LEVEL_CACHE.n !== n || !LEVEL_CACHE.list) {
+    LEVEL_CACHE = { n, list: [chargeLevel(n), crateLevel(n), splitLevel(n), relayLevel(n), keysLevel(n)] };
+  }
+  return LEVEL_CACHE.list;
+}
 const G = {
   screen: 'home', me: { name: '', slot: 0, pid: null }, room: { code: null, host: false },
-  ch: null, partner: null, levelIndex: 0, level: LEVELS[0], crate: null,
-  stage: { pressed: [], charge: 0, latched: false },
+  ch: null, partner: null, levelIndex: 0, level: null, crate: null,
+  stage: { pressed: [], charge: 0, latched: false, keys: [], gateOpen: false },
   countdownEnd: 0, running: false, startedAt: 0, ended: false,
   input: { left: false, right: false, jump: false }, lastSend: 0, hb: null, parts: []
 };
@@ -268,15 +314,23 @@ function openChannel() {
     if (payload.n) o.name = payload.n;
     o.tx = payload.x; o.ty = payload.y;
     o.face = payload.f || 1; o.moving = !!payload.m; o.onGround = !!payload.g;
-    o.ride = payload.r || 0; o.seenAt = performance.now();
+    o.ride = payload.r || 0; o.dir = Number(payload.d) || 0; o.seenAt = performance.now();
     if (!G.partner) { G.partner = { name: o.name || 'صاحبك', slot: o.slot, online: true }; onPartnerSeen(); }
   });
   ch.on('broadcast', { event: 'stage' }, ({ payload }) => {
     if (!payload || G.room.host) return;
     G.stage.latched = !!payload.latched;
+    G.stage.gateOpen = !!payload.gateOpen;
+    G.stage.keys = Array.isArray(payload.keys) ? payload.keys.slice() : [];
     G.stage.pressed = Array.isArray(payload.pressed) ? payload.pressed : [];
     if (typeof payload.charge === 'number') G.stage.charge = payload.charge;
     if (payload.crate && G.crate) { G.crate.x = payload.crate[0]; G.crate.y = payload.crate[1]; }
+  });
+  ch.on('broadcast', { event: 'key' }, ({ payload }) => {
+    if (!G.room.host || !payload || !payload.slot) return;
+    if (G.stage.keys.indexOf(Number(payload.slot)) >= 0) return;
+    G.stage.keys.push(Number(payload.slot));
+    sendStage();
   });
   ch.on('broadcast', { event: 'again' }, () => { if (!G.room.host) resetRound(true); });
   ch.on('broadcast', { event: 'start' }, ({ payload }) => {
@@ -345,13 +399,14 @@ function sendState() {
   G.ch.send({ type: 'broadcast', event: 'state', payload: {
     slot: G.me.slot, n: G.me.name,
     x: Math.round(p.x * 10) / 10, y: Math.round(p.y * 10) / 10,
-    f: p.face, m: p.moving ? 1 : 0, g: p.onGround ? 1 : 0, r: p.ride || 0 } });
+    f: p.face, m: p.moving ? 1 : 0, g: p.onGround ? 1 : 0, r: p.ride || 0,
+    d: (G.input.right ? 1 : 0) - (G.input.left ? 1 : 0) } });
 }
 function sendStage() {
   if (!G.ch || !G.room.host) return;
   G.ch.send({ type: 'broadcast', event: 'stage', payload: {
     pressed: G.stage.pressed, charge: Math.round(G.stage.charge * 100) / 100,
-    latched: G.stage.latched,
+    latched: G.stage.latched, keys: G.stage.keys, gateOpen: !!G.stage.gateOpen,
     crate: G.crate ? [Math.round(G.crate.x * 10) / 10, Math.round(G.crate.y * 10) / 10] : null } });
 }
 function toast(msg, ms) {
@@ -376,6 +431,8 @@ function readName() { return (($('nameIn').value || '').trim().replace(/\s+/g, '
 /* ---------- المراحل والحالة ---------- */
 function spawnFor(slot) {
   const L = G.level;
+  if (!L) return { x: 60, y: GROUND - PH };
+  if (typeof L.spawns === 'function') return L.spawns(slot);
   return { x: L.spawn.x + (slot - 1) * 74, y: L.spawn.y };
 }
 function makePlayer(slot) {
@@ -398,7 +455,7 @@ function loadLevel(i) {
   G.levelIndex = Math.max(0, Math.min(list.length - 1, i));
   G.level = list[G.levelIndex];
   G.crate = G.level.crate ? { ...G.level.crate, vy: 0, fallen: false } : null;
-  G.stage = { pressed: G.level.plates ? G.level.plates.map(() => false) : [], charge: 0, latched: false };
+  G.stage = { pressed: (G.level.plates || []).map(() => false), charge: 0, latched: false, keys: [], gateOpen: false };
   G.ended = false;
   G.parts = [];
   ensurePlayer(G.me.slot || 1);
@@ -413,16 +470,23 @@ function solidsNow() {
   const L = G.level;
   const s = L.solids.slice();
   if (L.bridge && G.stage.latched) s.push(L.bridge);
+  if (!gateOpen()) s.push(L.gate);
   if (!doorOpen()) s.push(L.door);
   if (G.crate && !G.crate.fallen) s.push({ x: G.crate.x, y: G.crate.y, w: G.crate.w, h: G.crate.h });
   return s;
 }
 function doorOpen() {
   const L = G.level;
-  if (L.pit) return G.stage.latched;
-  if (L.crate) return !!G.stage.pressed[0];
-  return G.stage.latched;
+  if (!L) return false;
+  if (L.mech === 'crate') return !!G.stage.pressed[0];
+  return !!G.stage.latched;
 }
+function gateOpen() {
+  const L = G.level;
+  if (!L || !L.gate) return true;
+  return !!G.stage.gateOpen || !!G.stage.latched;
+}
+function keysDone() { return (G.stage.keys || []).length >= PARTY.size; }
 function moveX(p, dx, solids) {
   p.x += dx;
   if (p.x < 0) p.x = 0;
@@ -484,17 +548,17 @@ function updateCrate(dt) {
     if (c.y > 880) { c.fallen = true; G.stage.latched = true; sfx('open'); toast('الجسر ظهر! الباب اتفتح', 3000); sendStage(); }
     return;
   }
-  if (list.length < 2) return;
-  const grip = list.every(p =>
-    Math.abs((p.x + PW / 2) - (c.x + c.w / 2)) < c.w / 2 + 64 &&
+  const need = Math.max(2, L.need || 2);
+  const near = list.filter(p =>
+    Math.abs((p.x + PW / 2) - (c.x + c.w / 2)) < c.w / 2 + 46 + need * 46 &&
     Math.abs((p.y + PH) - (c.y + c.h)) < 26);
-  if (!grip) return;
-  const sum = list.reduce((a, p) => a + p.vx, 0);
-  const dir = Math.abs(sum) < 20 ? 0 : Math.sign(sum);
+  if (near.length < need) return;
+  const sum = near.reduce((a, p) => a + (p.dir || 0), 0);
+  const dir = Math.abs(sum) < 1 ? 0 : Math.sign(sum);
   if (!dir) return;
   const dx = dir * PHYS.speed * dt;
   c.x = Math.max(0, Math.min(2000 - c.w, c.x + dx));
-  for (const p of list) {
+  for (const p of near) {
     if (p.x + PW > c.x && p.x < c.x + c.w && p.y + PH > c.y + 6 && p.y < c.y + c.h) {
       p.x = (p.x + PW / 2) < (c.x + c.w / 2) ? c.x - PW : c.x + c.w;
     }
@@ -506,31 +570,62 @@ function crateOnPlate(pl) {
   return c.x + c.w > pl.x + 10 && c.x < pl.x + pl.w - 10 && Math.abs((c.y + c.h) - pl.y) < 8;
 }
 
+/* ---------- المفاتيح (كل لاعب مفتاحه هو) ---------- */
+function tryKeys() {
+  const L = G.level;
+  if (!L || L.mech !== 'keys' || G.ended || !G.running) return;
+  const p = players[G.me.slot];
+  if (!p) return;
+  if (G.stage.keys.indexOf(G.me.slot) >= 0) return;
+  const k = (L.keys || []).find(q => q.slot === G.me.slot);
+  if (!k) return;
+  const hit = p.x + PW > k.x && p.x < k.x + k.w && p.y + PH > k.y && p.y < k.y + k.h;
+  if (!hit) return;
+  if (G.room.host) { G.stage.keys.push(G.me.slot); sendStage(); }
+  else if (G.ch) G.ch.send({ type: 'broadcast', event: 'key', payload: { slot: G.me.slot } });
+  sfx('tick'); toast('خدت مفتاحك (' + G.stage.keys.length + '/' + PARTY.size + ')', 1600);
+}
+
 /* ---------- منطق المرحلة ---------- */
 function updateStage(dt) {
   if (G.ended) return;
   const L = G.level, list = activePlayers();
-  const crateLevel = !!L.crate;
-  const raw = (L.plates || []).map((pl, i) => crateLevel
+  const mech = L.mech || 'charge';
+  const plates = L.plates || [];
+  const raw = plates.map((pl, i) => mech === 'crate'
     ? (i === 0 && crateOnPlate(pl))
     : list.some(p => feetOn(p, pl)));
-  const pressed = raw.map((v, i) => v || (L.plates[i].latch && G.stage.pressed[i]));
+  const pressed = raw.map((v, i) => v || (!!plates[i].latch && !!G.stage.pressed[i]));
   const changed = pressed.join() !== G.stage.pressed.join();
   G.stage.pressed = pressed;
   const all = pressed.length > 0 && pressed.every(Boolean);
-  const latchedAll = all && (L.plates || []).every(pl => pl.latch);
-  if (latchedAll && !G.stage.latched) { G.stage.latched = true; sfx('open'); shake(9); toast('كل اللوحات اتقفلت — الباب اتفتح!', 3000); }
-  if (!L.crate && !latchedAll && !G.stage.latched) {
+  if (mech === 'crate') {
+    G.stage.latched = all;
+  } else if (mech === 'relay') {
+    const holds = plates.map(pl => !!pl.hold);
+    const holdAll = holds.some(Boolean) && pressed.every((v, i) => !holds[i] || v);
+    G.stage.gateOpen = holdAll || G.stage.latched;
+    const latchAll = plates.some(pl => pl.latch) && pressed.every((v, i) => !plates[i].latch || v);
+    if (latchAll && !G.stage.latched) {
+      G.stage.latched = true; G.stage.gateOpen = true; sfx('open'); shake(9);
+      toast('البوابة اتثبتت مفتوحة — الباب اتفتح!', 3000);
+    }
+  } else if (mech === 'keys') {
+    if (keysDone() && !G.stage.latched) {
+      G.stage.latched = true; sfx('open'); shake(9);
+      toast('كل المفاتيح اتجمعت — الباب اتفتح!', 3000);
+    }
+  } else if (!G.stage.latched) {
     if (all) {
       G.stage.charge = Math.min(CHARGE_TIME, G.stage.charge + dt);
       if (G.stage.charge >= CHARGE_TIME) {
         G.stage.latched = true; sfx('open'); shake(9);
-        toast(L.bridge ? 'البوابة اتفتحت والكوبري ظهر!' : 'الباب اتفتح!', 3000);
+        toast(L.bridge ? 'البوابة اتفتحت والكوبري ظهر!' : (mech === 'split' ? 'الفرقتين جاهزين — الباب اتفتح!' : 'الباب اتفتح!'), 3000);
       }
     } else G.stage.charge = Math.max(0, G.stage.charge - dt * 2.2);
   }
   const nowMs = performance.now();
-  if (G.room.host && (changed || G.stage.latched || (G.crate && nowMs - (updateStage._t || 0) > 90))) {
+  if (G.room.host && (changed || G.stage.latched || G.stage.gateOpen || (G.crate && nowMs - (updateStage._t || 0) > 90))) {
     updateStage._t = nowMs; sendStage();
   }
   if (list.length >= 2 && list.every(inExit) && !G.advancing) {
@@ -590,6 +685,7 @@ function stepPhysics(dt) {
     if (slot === G.me.slot) {
       const dir = (G.input.right ? 1 : 0) - (G.input.left ? 1 : 0);
       p.vx = dir * PHYS.speed;
+      p.dir = dir;
       p.moving = dir !== 0;
       if (dir) p.face = dir;
       if (G.input.jump && p.onGround) { p.vy = -PHYS.jump; p.onGround = false; p.ride = 0; sfx('jump'); }
@@ -625,6 +721,7 @@ function stepPhysics(dt) {
       p.anim += Math.abs(p.dx) * 0.09;
     }
   }
+  tryKeys();
   updateCrate(dt);
   updateStage(dt);
   for (const q of G.parts) { q.x += q.vx * dt; q.y += q.vy * dt; q.vy += 320 * dt; q.life -= dt; }
@@ -830,6 +927,48 @@ function drawBridge(t) {
   }
   ctx.globalAlpha = 1;
 }
+function drawGate(t) {
+  const g = G.level.gate;
+  if (!g) return;
+  const open = gateOpen();
+  ctx.save();
+  if (open) {
+    ctx.globalAlpha = 0.32; ctx.strokeStyle = '#8f7bff'; ctx.lineWidth = 3;
+    ctx.shadowColor = '#8f7bff'; ctx.shadowBlur = 22;
+    rr(ctx, g.x, g.y, g.w, g.h, 8); ctx.stroke();
+    ctx.restore(); return;
+  }
+  ctx.shadowColor = '#8f7bff'; ctx.shadowBlur = 26;
+  const gr = ctx.createLinearGradient(g.x, 0, g.x + g.w, 0);
+  gr.addColorStop(0, '#2a2350'); gr.addColorStop(0.5, '#5a4bb0'); gr.addColorStop(1, '#221c42');
+  ctx.fillStyle = gr; rr(ctx, g.x, g.y, g.w, g.h, 9); ctx.fill();
+  ctx.restore();
+  ctx.strokeStyle = 'rgba(180,165,255,0.65)'; ctx.lineWidth = 2;
+  for (let y = g.y + 12; y < g.y + g.h; y += 20) { ctx.beginPath(); ctx.moveTo(g.x + 4, y); ctx.lineTo(g.x + g.w - 4, y); ctx.stroke(); }
+  ctx.fillStyle = 'rgba(180,165,255,0.9)'; ctx.font = 'bold 13px Cairo, sans-serif'; ctx.textAlign = 'center';
+  ctx.fillText('بوابة', g.x + g.w / 2, g.y - 12);
+}
+function drawKeys(t) {
+  const L = G.level;
+  if (!L || L.mech !== 'keys') return;
+  (L.keys || []).forEach((k, i) => {
+    const got = G.stage.keys.indexOf(k.slot) >= 0;
+    if (got) return;
+    const bob = Math.sin(t * 0.004 + i) * 4;
+    const cx = k.x + k.w / 2, cy = k.y + k.h / 2 + bob;
+    ctx.save();
+    ctx.shadowColor = k.color; ctx.shadowBlur = 22;
+    ctx.fillStyle = k.color;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - 16); ctx.lineTo(cx + 13, cy); ctx.lineTo(cx, cy + 16); ctx.lineTo(cx - 13, cy);
+    ctx.closePath(); ctx.fill();
+    ctx.restore();
+    ctx.fillStyle = '#08111f'; ctx.font = 'bold 13px Cairo, sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText(String(k.slot), cx, cy + 5);
+    ctx.fillStyle = 'rgba(220,235,255,0.85)'; ctx.font = 'bold 11px Cairo, sans-serif';
+    ctx.fillText('مفتاح ' + k.slot, cx, cy - 24);
+  });
+}
 function drawDoor(t) {
   const d = G.level.door, open = doorOpen();
   if (open) {
@@ -973,8 +1112,10 @@ function render(t) {
   drawPlates(t);
   drawCrate(t);
   drawBridge(t);
+  drawGate(t);
   drawDoor(t);
   drawExit(t);
+  drawKeys(t);
   for (const q of G.parts) {
     ctx.globalAlpha = Math.max(0, q.life / q.max) * 0.75;
     ctx.fillStyle = '#dcefff';
@@ -1000,10 +1141,18 @@ function render(t) {
   vg.addColorStop(0, 'rgba(0,0,0,0)');
   vg.addColorStop(1, 'rgba(2,5,14,0.55)');
   ctx.fillStyle = vg; ctx.fillRect(0, 0, VW, VH);
-  $('indA').classList.toggle('on', !!G.stage.pressed[0]);
-  $('indA').style.display = (L.plates && L.plates.length) ? 'flex' : 'none';
-  $('indB').style.display = (L.plates && L.plates.length > 1) ? 'flex' : 'none';
-  $('indB').classList.toggle('on', !!G.stage.pressed[1]);
+  $('indA').style.display = 'none';
+  $('indB').style.display = 'none';
+  const prog = $('hudProg');
+  if (prog) {
+    if (L.mech === 'keys') {
+      prog.style.display = 'flex';
+      prog.textContent = 'مفاتيح ' + G.stage.keys.length + '/' + PARTY.size;
+    } else if (L.plates && L.plates.length) {
+      prog.style.display = 'flex';
+      prog.textContent = 'لوحات ' + G.stage.pressed.filter(Boolean).length + '/' + L.plates.length;
+    } else prog.style.display = 'none';
+  }
 }
 
 /* ---------- الشات (Broadcast بس، مفيش تخزين) ---------- */
@@ -1211,7 +1360,13 @@ window.__game = {
     screen: G.screen, code: G.room.code, slot: G.me.slot, host: G.room.host,
     level: G.levelIndex, levelName: G.level.name,
     partner: G.partner ? G.partner.name : null, running: G.running,
-    latched: G.stage.latched, doorOpen: doorOpen(), pressed: G.stage.pressed,
+    latched: G.stage.latched, doorOpen: doorOpen(), gateOpen: gateOpen(), pressed: G.stage.pressed,
+    mech: G.level ? G.level.mech : null, n: PARTY.size, levelCount: levelList().length,
+    keysGot: (G.stage.keys || []).slice(), need: (G.level && G.level.need) || 0,
+    exit: G.level ? G.level.exit : null, door: G.level ? G.level.door : null,
+    plates: G.level && G.level.plates ? G.level.plates.map(pl => ({ x: pl.x, y: pl.y, w: pl.w, team: pl.team || null, hold: !!pl.hold, latch: !!pl.latch })) : [],
+    keyPts: G.level && G.level.keys ? G.level.keys.map(k => ({ x: k.x, y: k.y, slot: k.slot })) : [],
+    crateSolid: !!G.crate,
     charge: +G.stage.charge.toFixed(2),
     crate: G.crate ? { x: Math.round(G.crate.x), y: Math.round(G.crate.y), fallen: !!G.crate.fallen } : null,
     keys: Object.keys(players).join(','),
@@ -1221,7 +1376,11 @@ window.__game = {
     }))
   }),
   setInput: (k, v) => { G.input[k] = !!v; },
-  tp: (slot, x, y) => { const p = players[slot]; if (p) { p.x = x; p.y = y; p.tx = x; p.ty = y; } },
+  dbg: () => ({ crate: G.crate ? { x: G.crate.x, y: G.crate.y, w: G.crate.w } : null, need: (G.level && G.level.need) || 0,
+    mech: G.level && G.level.mech, host: G.room.host,
+    pl: activePlayers().map(p => ({ s: p.slot, x: Math.round(p.x), dir: p.dir || 0, vx: Math.round(p.vx) })) }),
+  tp: (slot, x, y) => { const p = players[slot]; if (p) { p.x = x; p.y = y; p.tx = x; p.ty = y; p.vx = 0; p.vy = 0; } },
+  party: (n) => { PARTY.size = n; LEVEL_CACHE = { n: 0, list: null }; },
   goLevel: (i) => { loadLevel(i); }
 };
 resize();
