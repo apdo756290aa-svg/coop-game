@@ -35,7 +35,7 @@ jobs:
         run: |
           npm init -y
           npm i --no-audit --no-fund @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
-          npx cap init "Coop Game" com.apdo.coopgame --web-dir=www
+          npx cap init "لعبة تعاون - MA Code" com.apdo.coopgame --web-dir=www
 
       - name: Add Android platform
         run: npx cap add android
