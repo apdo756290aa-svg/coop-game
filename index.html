@@ -56,6 +56,9 @@ canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
 #countdown.on{display:flex}
 #toast{position:absolute;left:50%;top:64px;transform:translateX(-50%);background:rgba(10,18,38,.9);border:1px solid var(--line);padding:9px 16px;border-radius:12px;font-size:13px;display:none;max-width:88%;text-align:center}
 #toast.on{display:block}
+#partyRow{display:flex;gap:8px;margin:0 0 6px}
+#partyRow .pbtn{flex:1;padding:12px 0;border-radius:12px;border:1px solid var(--line);background:#0a1226;color:var(--dim);font-family:inherit;font-size:18px;font-weight:800}
+#partyRow .pbtn.on{border-color:var(--teal);color:#04121a;background:linear-gradient(180deg,#5df0dd,#26c8b4)}
 #btnChat{position:absolute;top:52px;right:12px;width:44px;height:44px;border-radius:50%;border:1px solid var(--line);background:rgba(10,18,38,.82);color:#dbe8ff;font-size:20px;backdrop-filter:blur(6px);pointer-events:auto;z-index:6}
 #chatPanel{position:absolute;top:104px;right:12px;width:min(300px,72vw);max-height:46vh;background:rgba(8,14,30,.94);border:1px solid var(--line);border-radius:16px;padding:10px;display:none;flex-direction:column;gap:8px;z-index:7}
 #chatPanel.on{display:flex}
@@ -83,6 +86,12 @@ canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
       <p class="sub">نسخة تجريبية · اتنين دلوقتي<br>مش هتعدّي المرحلة لوحدك.</p>
       <label for="nameIn">اسمك في اللعبة</label>
       <input id="nameIn" maxlength="14" placeholder="اكتب اسمك" autocomplete="off">
+      <label>عدد اللاعبين</label>
+      <div id="partyRow">
+        <button class="pbtn on" data-n="2">٢</button>
+        <button class="pbtn" data-n="4">٤</button>
+        <button class="pbtn" data-n="8">٨</button>
+      </div>
       <button class="btn" id="btnCreate">اعمل غرفة جديدة</button>
       <button class="btn ghost" id="btnShowJoin">عندي كود غرفة</button>
       <div id="joinBox" style="display:none;margin-top:12px">
@@ -194,6 +203,20 @@ const LEVELS = [
     door: box(1700, 455, 46, 185), exit: box(1830, 598, 152, 42),
     spawn: { x: 90, y: GROUND - PH } }
 ];
+const PARTY = { size: 2 };
+const PALETTE = ['#39e6d0', '#ffb23e', '#8f7bff', '#ff6b9d', '#5ad1ff', '#b6f36b', '#ff9f5a', '#c4b5ff'];
+function bigLevel(n) {
+  const plates = [];
+  const span = 1180, start = 330;
+  for (let i = 0; i < n; i++) {
+    plates.push({ ...box(start + Math.round(i * (span / Math.max(1, n - 1))) - 50, GROUND, 100, 12),
+      label: 'ل' + (i + 1), color: PALETTE[i % PALETTE.length], latch: true });
+  }
+  return { name: 'غرفة الفريق ' + n, hint: 'كل واحد يقف على لوحة لوحده — أول ما تتقفل كل اللوحات الباب يفتح',
+    solids: [box(0, GROUND, 2000, 180)], plates, door: box(1700, 455, 46, 185),
+    exit: box(1830, 598, 152, 42), spawn: { x: 90, y: GROUND - PH } };
+}
+function levelList() { return PARTY.size >= 4 ? [bigLevel(PARTY.size)] : LEVELS; }
 const G = {
   screen: 'home', me: { name: '', slot: 0, pid: null }, room: { code: null, host: false },
   ch: null, partner: null, levelIndex: 0, level: LEVELS[0], crate: null,
@@ -258,6 +281,7 @@ function openChannel() {
   ch.on('broadcast', { event: 'again' }, () => { if (!G.room.host) resetRound(true); });
   ch.on('broadcast', { event: 'start' }, ({ payload }) => {
     if (G.room.host) return;
+    if (payload && payload.n) PARTY.size = payload.n;
     loadLevel(payload && typeof payload.lvl === 'number' ? payload.lvl : 0);
     beginCountdown(3200);
   });
@@ -269,7 +293,7 @@ function openChannel() {
   ch.on('broadcast', { event: 'done' }, () => {
     if (G.room.host) return;
     G.running = false;
-    showEnd('خلصتوا كل المراحل!', 'التعاون شغال تمام — ' + LEVELS.length + ' مراحل خلصوا');
+    showEnd('خلصتوا كل المراحل!', 'التعاون شغال تمام — ' + levelList().length + ' مراحل خلصوا');
   });
   ch.on('broadcast', { event: 'bye' }, ({ payload }) => {
     if (!payload || Number(payload.slot) === G.me.slot) return;
@@ -304,8 +328,10 @@ function sendHello(re) {
 function onPartnerSeen() {
   if (G.screen !== 'lobby' || !G.partner) return;
   setLobbyStatus('صاحبك وصل: ' + G.partner.name + ' · جاري البدء…');
-  if (G.room.host) {
-    G.ch.send({ type: 'broadcast', event: 'start', payload: { ms: 3400, lvl: G.levelIndex } });
+  const n = Object.keys(players).length;
+  setLobbyStatus('وصل ' + (n - 1) + ' من ' + (PARTY.size - 1) + ' · مستنيين باقي الفريق…');
+  if (G.room.host && n >= PARTY.size) {
+    G.ch.send({ type: 'broadcast', event: 'start', payload: { ms: 3400, lvl: G.levelIndex, n: PARTY.size } });
     beginCountdown(3400);
   }
 }
@@ -368,8 +394,9 @@ function activePlayers() {
   return Object.keys(players).map(Number).sort((a, b) => a - b).map(s => players[s]);
 }
 function loadLevel(i) {
-  G.levelIndex = Math.max(0, Math.min(LEVELS.length - 1, i));
-  G.level = LEVELS[G.levelIndex];
+  const list = levelList();
+  G.levelIndex = Math.max(0, Math.min(list.length - 1, i));
+  G.level = list[G.levelIndex];
   G.crate = G.level.crate ? { ...G.level.crate, vy: 0, fallen: false } : null;
   G.stage = { pressed: G.level.plates ? G.level.plates.map(() => false) : [], charge: 0, latched: false };
   G.ended = false;
@@ -484,13 +511,16 @@ function updateStage(dt) {
   if (G.ended) return;
   const L = G.level, list = activePlayers();
   const crateLevel = !!L.crate;
-  const pressed = (L.plates || []).map((pl, i) => crateLevel
+  const raw = (L.plates || []).map((pl, i) => crateLevel
     ? (i === 0 && crateOnPlate(pl))
     : list.some(p => feetOn(p, pl)));
+  const pressed = raw.map((v, i) => v || (L.plates[i].latch && G.stage.pressed[i]));
   const changed = pressed.join() !== G.stage.pressed.join();
   G.stage.pressed = pressed;
   const all = pressed.length > 0 && pressed.every(Boolean);
-  if (!L.crate && !G.stage.latched) {
+  const latchedAll = all && (L.plates || []).every(pl => pl.latch);
+  if (latchedAll && !G.stage.latched) { G.stage.latched = true; sfx('open'); shake(9); toast('كل اللوحات اتقفلت — الباب اتفتح!', 3000); }
+  if (!L.crate && !latchedAll && !G.stage.latched) {
     if (all) {
       G.stage.charge = Math.min(CHARGE_TIME, G.stage.charge + dt);
       if (G.stage.charge >= CHARGE_TIME) {
@@ -507,13 +537,13 @@ function updateStage(dt) {
     G.advancing = true;
     setTimeout(() => { G.advancing = false; }, 1500);
     if (G.room.host) {
-      if (G.levelIndex < LEVELS.length - 1) {
+      if (G.levelIndex < levelList().length - 1) {
         loadLevel(G.levelIndex + 1);
-        if (G.ch) G.ch.send({ type: 'broadcast', event: 'start', payload: { ms: 3200, lvl: G.levelIndex } });
+        if (G.ch) G.ch.send({ type: 'broadcast', event: 'start', payload: { ms: 3200, lvl: G.levelIndex, n: PARTY.size } });
         beginCountdown(3200);
       } else {
         G.running = false;
-        showEnd('خلصتوا كل المراحل!', 'التعاون شغال تمام — ' + LEVELS.length + ' مراحل خلصوا');
+        showEnd('خلصتوا كل المراحل!', 'التعاون شغال تمام — ' + levelList().length + ' مراحل خلصوا');
         if (G.ch) G.ch.send({ type: 'broadcast', event: 'done', payload: { lvl: G.levelIndex } });
       }
     }
@@ -1123,7 +1153,6 @@ async function doJoin() {
     setLobbyStatus('دخلت الغرفة · مستنيين صاحب الغرفة يبدأ');
     openChannel();
     G.hb = setInterval(() => api.beat(G.me.pid).catch(() => {}), 20000);
-    setTimeout(() => { if (G.screen === 'lobby') beginCountdown(3200); }, 900);
   } catch (e) {
     const m = String(e.message || '');
     let msg = 'مش قادر أدخل: ' + m;
@@ -1147,6 +1176,10 @@ function leaveRoom() {
   $('controls').classList.remove('on'); $('countdown').classList.remove('on');
   show('home');
 }
+document.querySelectorAll('#partyRow .pbtn').forEach(b => b.addEventListener('click', () => {
+  PARTY.size = Number(b.dataset.n);
+  document.querySelectorAll('#partyRow .pbtn').forEach(x => x.classList.toggle('on', x === b));
+}));
 $('btnCreate').addEventListener('click', doCreate);
 $('btnShowJoin').addEventListener('click', () => {
   const b = $('joinBox');
